@@ -22,6 +22,10 @@ Everything here was observed against the live API (2026-09-03/04) on a Pro accou
 - Notes go to the singular path `PUT /token/{id}/request/{rid}`; the plural path in the docs answers 404. Notes are capped at 10000 characters.
 - Set Response (`PUT /token/{id}/request/{rid}/response`, base64 body) returns `{"status": 2}` when it reached a waiting caller and `1` when nobody was waiting: never held, already answered, or an unknown request id (2026-12-22). Until late October 2026 the same answers were `3` and `2`, and a request was only held while a socket listener was subscribed; now `listen > 0` is enough. `respond_to_next_request` does the whole flow.
 - The search language accepts exclusion (`-method:GET`), `_exists_:field`, `note:`, geo fields (`country_code:DE`), date ranges (`created_at:[now-1h TO now]`) and the `sorting` field: `sorting:>N` returns exactly the requests created after the one with `sorting` N. `date_from` / `date_to` take date expressions such as `now-7d`.
+- Bare terms are joined with OR: `type:web alpha` returns every web request (2026-12-22). Combine filters with an explicit `AND` and parentheses: `type:web AND (alpha)`.
+- Without a `sorting` parameter the list is oldest first. Every list call here sends it.
+- An unreadable query or date (`date_to=2020-01-01` lacks the time) is a 400 "Invalid query" on the list, but the bulk `DELETE /token/{id}/request` answers 200 `{"status": true}` and removes nothing. A blank `query=` on that DELETE removes everything. `delete_all_requests` therefore refuses blanks and asks the list endpoint first.
+- A request can show up in a `type:` search a moment after it is readable by id, so an empty search result right after a capture is not proof.
 - `request.sorting` (microsecond timestamp) is also a Custom Action variable.
 - Requests dropped by Don't Save, Rate Limit or a failed Basic Auth never appear in the API.
 - DNSHook lookups arrive with `type: dns` and the record type in `method`; every subdomain of `{id}.dnshook.site` is captured.

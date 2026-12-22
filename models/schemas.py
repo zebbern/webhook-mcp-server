@@ -80,10 +80,12 @@ class SearchFilters:
         query: Additional search query string (e.g., 'method:POST', 'content:hello')
         date_from: Start date filter (format: yyyy-MM-dd HH:mm:ss)
         date_to: End date filter (format: yyyy-MM-dd HH:mm:ss)
-        sorting: Sort order ('newest' or 'oldest')
+        sorting: Sort order ('newest' or 'oldest'); ignored with `since`
         limit: Maximum results to return per page (max 100)
         page: Page number (1-based)
-        since: Return only requests newer than this `sorting` cursor (microsecond timestamp)
+        since: Return only requests newer than this `sorting` cursor (microsecond timestamp),
+            oldest first: the newest one on the page is the next cursor, so any other order
+            would skip the matches that did not fit on the page
     """
 
     request_type: str | None = None
@@ -97,7 +99,8 @@ class SearchFilters:
 
     def to_params(self) -> dict[str, Any]:
         """Convert to query parameters."""
-        params: dict[str, Any] = {"per_page": self.limit, "sorting": self.sorting, "page": self.page}
+        sorting = self.sorting if self.since is None else "oldest"
+        params: dict[str, Any] = {"per_page": self.limit, "sorting": sorting, "page": self.page}
 
         query = combine_query(self.request_type, self.query)
         if self.since is not None:

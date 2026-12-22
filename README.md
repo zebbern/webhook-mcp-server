@@ -220,7 +220,7 @@ Everything works without an account on anonymous 7-day URLs. With `WEBHOOK_SITE_
 | Tool | What it does |
 | --- | --- |
 | `send_requests` | Send one JSON body (data) or several (payloads) to the webhook URL to test capture. |
-| `get_webhook_requests` | List captured HTTP, email, or DNS events for a webhook, one page at a time. |
+| `get_webhook_requests` | List captured HTTP, email, or DNS events for a webhook, newest first. |
 | `search_requests` | Search captured events by method, body text, headers, type, or date. |
 | `get_request` | Return one captured event: the newest by default, or request_id. |
 | `update_request` | Attach a note to a captured request, or set its dynamic response. |

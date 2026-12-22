@@ -156,8 +156,38 @@ async def test_get_all_passes_the_cursor_and_returns_the_next_one() -> None:
     async with WebhookHttpClient() as client:
         result = await RequestService(client).get_all(TOKEN, 10, None, page=1, since=1788472548220448)
     assert route.calls[0].request.url.params["query"] == "sorting:>1788472548220448"
+    assert route.calls[0].request.url.params["sorting"] == "oldest"
     assert result.data["next_since"] == 1788472548944304
     assert result.data["requests"][0]["sorting"] == 1788472548588803
+
+
+def _fake_list(request: httpx.Request) -> httpx.Response:
+    """The list endpoint as seen live: oldest first unless sorting=newest, `sorting:>N` as a cursor."""
+    params = request.url.params
+    events = [{"uuid": f"r{n}", "sorting": n, "type": "web", "method": "POST"} for n in range(1, 6)]
+    after = int(params["query"].rsplit(">", 1)[1]) if ">" in params.get("query", "") else 0
+    events = [event for event in events if event["sorting"] > after]
+    if params.get("sorting") == "newest":
+        events.reverse()
+    size = int(params["per_page"])
+    return httpx.Response(200, json={"data": events[:size], "total": len(events), "is_last_page": len(events) <= size})
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_first_page_is_the_newest_and_the_cursor_never_skips() -> None:
+    respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}/requests").mock(side_effect=_fake_list)
+    first = await _run("get_webhook_requests", {"webhook_token": TOKEN, "limit": 2})
+    assert [req["uuid"] for req in first["requests"]] == ["r5", "r4"] and first["next_since"] == 5
+
+    # Five events arrived after cursor 0 and only two fit on a page: walk them all.
+    for tool, extra in (("get_webhook_requests", {}), ("search_requests", {}), ("search_requests", {"sorting": "newest"})):
+        cursor, walked = 0, []
+        for _ in range(3):
+            page = await _run(tool, {"webhook_token": TOKEN, "limit": 2, "since": cursor, **extra})
+            walked += [req["uuid"] for req in page["requests"]]
+            cursor = page["next_since"]
+        assert walked == ["r1", "r2", "r3", "r4", "r5"], tool
 
 
 @pytest.mark.asyncio

@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 import httpx
 
-from models.schemas import DeleteFilters, SearchFilters, ToolResult, combine_query, with_since
+from models.schemas import DeleteFilters, SearchFilters, ToolResult, combine_query
 from utils.email_extract import (
     combined_request_text,
     extract_auth_links,
@@ -144,27 +144,23 @@ class RequestService:
         page: int = 1,
         since: int | None = None,
     ) -> ToolResult:
-        """Get requests sent to a webhook, one page at a time.
+        """Get requests sent to a webhook, newest first, one page at a time.
 
         Args:
             webhook_token: The webhook UUID
             limit: Page size (max 100)
             request_type: Filter by type ('web', 'email', 'dns')
             page: Page number, 1-based
-            since: Only requests newer than this `sorting` cursor (see next_since)
+            since: Only requests newer than this `sorting` cursor (see next_since), oldest first
 
         Returns:
             ToolResult with the requests, a pagination summary and next_since
         """
-        params: dict[str, Any] = {"per_page": limit, "page": page}
-        if request_type:
-            params["query"] = f"type:{request_type}"
-        if since is not None:
-            params["query"] = with_since(params.get("query"), since)
-
+        # Without `sorting` the API answers oldest first (seen live).
+        filters = SearchFilters(request_type=request_type, limit=limit, page=page, since=since)
         data = await self._client.get(
             f"/token/{webhook_token}/requests",
-            params=params,
+            params=filters.to_params(),
         )
 
         requests = [self._format_request(req) for req in data.get("data", [])]
