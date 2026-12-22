@@ -29,16 +29,23 @@ Recordings (`tests/recordings/`):
 | `live/tools.json` | the same run (every tool call with arguments and result) | replay tests |
 | `action_types_live.json` | `scripts/verify_action_types.py` | `utils/action_types.json` (`verified` blocks) |
 
-Personal data is replaced at record time (`utils/recorder.py`) with same-length stand-ins so truncated previews replay identically: mailboxes become `userxxx@example.com`-style addresses, public IPs `203.0.113.10`, user names `Recorded User`, and the active API key `00000000-0000-4000-8000-0000000000ee`. Recordings are public, so whatever was on the account before the run is left out of them, and every token in them was deleted when it ended.
+Recordings are public, so `utils/recorder.py` replaces personal data before it is written:
+
+- Mailboxes become `userxxx@example.com`-style addresses and public IPs `203.0.113.10`, both at their original length so truncated previews replay identically.
+- Where the recording was made becomes `City`, `Region`, `Country`, `ZZ` and `Example Network` (64496), also inside CSV exports.
+- The account's users become user `1001` named `Recorded User`, its team `2002`, and their dates the first of January 2026.
+- The active API key becomes `00000000-0000-4000-8000-0000000000ee`.
+
+Whatever was on the account before the run is left out, and every token in the recordings was deleted when it ended.
 
 ## 3. Live pytest tiers
 
 ```bash
-pytest -m live         # basics; uses WEBHOOK_SITE_API_KEY when set, else anonymous URLs
+pytest -m live -rs     # basics; uses WEBHOOK_SITE_API_KEY when set, else anonymous URLs
 pytest -m live_auth    # needs WEBHOOK_SITE_API_KEY: real sign-up flow, socket wait, account listing
 ```
 
-Without a key webhook.site lets an unverified IP address create one URL a day, so `pytest -m live` skips most tests then and says why.
+Without a key webhook.site lets an unverified IP address create one URL a day, so `pytest -m live` skips most tests then; `-rs` prints why.
 
 The `live_auth` job in `.github/workflows/test.yml` runs on pushes when the `WEBHOOK_SITE_API_KEY` secret exists.
 

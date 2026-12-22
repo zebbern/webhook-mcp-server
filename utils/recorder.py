@@ -48,20 +48,67 @@ def _fake_ip(match: re.Match[str]) -> str:
     return _FAKE_IPS.get(len(match.group(0)), "203.0.113.10")
 
 
+# Where the recording was made, and whose account it was. Everyone on the team becomes the
+# same user, so an id needs no lookup to be the same in a URL, a body and a tool result.
+# 64496 is a network number reserved for documentation (RFC 5398).
+_STAND_INS: dict[str, Any] = {
+    "country": "Country",
+    "country_code": "ZZ",
+    "region": "Region",
+    "city": "City",
+    "as_number": 64496,
+    "as_name": "Example Network",
+    "user_id": 1001,
+    "owner_user_id": 1001,
+    "team_id": 2002,
+    "two_factor_enabled": 1,
+}
+_USER_PATH = re.compile(r"(?<=/users/)\d+")
+_CSV_EXPORT = "uuid,type,"
+_CSV_FIELD = re.compile(r'("(?:[^"]|"")*"|[^,"\n]*)(,|\n|$)')
+
+
+def _sanitize_csv(text: str) -> str:
+    """The same columns in a CSV export, field by field, so webhook.site's own quoting stays."""
+    columns = text.split("\n", 1)[0].split(",")
+    position = 0
+
+    def swap(match: re.Match[str]) -> str:
+        nonlocal position
+        field, end = match.groups()
+        name = columns[position] if position < len(columns) else ""
+        position = 0 if end == "\n" else position + 1
+        if name in _STAND_INS and field not in ("", name):  # empty, or the header itself
+            quote = '"' if field.startswith('"') else ""
+            field = f"{quote}{_STAND_INS[name]}{quote}"
+        return field + end
+
+    return _CSV_FIELD.sub(swap, text)
+
+
 def sanitize(value: Any) -> Any:
-    """Replace personal data (emails, public IPs, user names) in recorded payloads."""
+    """Replace personal data (emails, public IPs, places, the account's users and team) in recorded payloads."""
     if isinstance(value, dict):
+        is_user, is_team = "user_type_id" in value, "subscribed" in value
         out: dict[str, Any] = {}
         for key, item in value.items():
-            is_user_record = "email" in value or "user_type_id" in value
-            if key == "name" and isinstance(item, str) and is_user_record:
+            if key == "name" and isinstance(item, str) and (is_user or "email" in value):
                 out[key] = "Recorded User"
+            elif key in _STAND_INS and not isinstance(item, (dict, list)):
+                out[key] = _STAND_INS[key] if item or key == "two_factor_enabled" else item
+            elif key == "id" and (is_user or is_team):
+                out[key] = _STAND_INS["user_id" if is_user else "team_id"]
+            elif key.endswith("_at") and item and (is_user or is_team):
+                out[key] = "2026-01-01T00:00:00.000000Z"
             else:
                 out[key] = sanitize(item)
         return out
     if isinstance(value, list):
         return [sanitize(item) for item in value]
     if isinstance(value, str):
+        if value.startswith(_CSV_EXPORT):
+            value = _sanitize_csv(value)
+        value = _USER_PATH.sub(str(_STAND_INS["user_id"]), value)
         value = _EMAIL.sub(_fake_email, value)
         value = _IPV4.sub(_fake_ip, value)
         api_key = os.environ.get("WEBHOOK_SITE_API_KEY", "").strip()
@@ -151,7 +198,7 @@ class Recorder:
                     "kind": "http",
                     "seq": _current_call.get(),
                     "method": method.upper(),
-                    "url": url,
+                    "url": sanitize(url),
                     "params": sanitize(params),
                     "json": sanitize(json_body),
                     "status": status,
