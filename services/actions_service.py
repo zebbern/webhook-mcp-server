@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from models.schemas import ToolResult
+from utils import action_types
 from utils.http_client import WebhookHttpClient
+from utils.validation import ValidationError
 
 
 def _action_payload(
@@ -31,6 +33,12 @@ def _action_payload(
         "name": name,  # Label shown in the editor; a PUT without it clears it (seen live)
     }
     return {key: value for key, value in payload.items() if value is not None}
+
+
+def _saved_parameters(action: dict[str, Any]) -> dict[str, Any]:
+    """A copy of an action's parameters; the API returns [] instead of {} when there are none."""
+    parameters = action.get("parameters")
+    return dict(parameters) if isinstance(parameters, dict) else {}
 
 
 class ActionsService:
@@ -86,12 +94,18 @@ class ActionsService:
     ) -> ToolResult:
         # The API replaces the whole action on PUT (a partial body is a 422 and
         # a body without `name` drops the name), so merge the requested changes
-        # into the saved action first.
+        # into the saved action first. That includes the parameters: a PUT with
+        # only {"url": ...} erased the method and headers of an http action.
         current = await self._find(webhook_token, action_id)
+        merged = _saved_parameters(current)
+        if type is not None and type != current.get("type"):
+            merged = {}  # the saved ones belong to the old type
+            action_types.validate_action(type, parameters or {})
+        merged.update(parameters or {})
         payload = _action_payload(
             type if type is not None else current.get("type"),
             order if order is not None else current.get("order"),
-            parameters if parameters is not None else current.get("parameters"),
+            {key: value for key, value in merged.items() if value is not None},  # null removes one
             disabled if disabled is not None else current.get("disabled"),
             queue if queue is not None else current.get("queue"),
             delay if delay is not None else current.get("delay"),
@@ -108,7 +122,7 @@ class ActionsService:
         for action in actions:
             if action.get("uuid") == action_id:
                 return action
-        return {}
+        raise ValidationError(f"No custom action '{action_id}' on this webhook. action='list' shows the ids.")
 
     async def delete(self, webhook_token: str, action_id: str) -> ToolResult:
         status = await self._client.delete(f"/token/{webhook_token}/actions/{action_id}")
@@ -127,7 +141,12 @@ class ActionsService:
         request_id: str | None = None,
         action_id: str | None = None,
     ) -> ToolResult:
-        """Dry-run an action against a captured request without saving it."""
+        """Run an action against a captured request without saving it.
+
+        Not a dry run: the action really runs, and so does every enabled saved action
+        of the token (a saved http action sent its request, seen live). With action_id
+        the given action takes the place of that saved one.
+        """
         params: dict[str, Any] = {}
         if request_id:
             params["request_id"] = request_id

@@ -567,9 +567,8 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         """Wait until a new HTTP (or DNS) callback hits the webhook (1-120s).
 
         Use after giving a site the webhook URL. Listens on webhook.site's
-        socket and falls back to polling. Bodies are truncated and HTML is
-        omitted; use export_webhook_data for the full dump. For verification /
-        magic-link / password-reset mail, use wait_for_email instead. Set
+        socket and falls back to polling. For verification / magic-link /
+        password-reset mail, use wait_for_email instead. Set
         return_existing=true if the request may already be there.
         """
 
@@ -697,20 +696,22 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     ) -> dict[str, Any]:
         """Manage the Custom Actions webhook.site runs on every request or email a token receives.
 
-        action: types (reference of all 63 action types; pass type= for one
-        type's parameters, live-verified status and example) | variables
+        action: types (all 63 action types; pass type= for one type's
+        parameters, live-verified status and example) | variables
         ($request.*$ variables and modifiers) | script_reference (every
         WebhookScript function with its signature, for type=script) | list |
         create | update | delete | test | execute. create/update take type
         (modify_response, http, script, javascript, send_email,
         extract_jsonpath, conditions, rate_limit, log, set_variable, mock,
         ...) with parameters, order, and optionally name (label), queue/delay/
-        condition (id of a conditions action) and queue_id (a Queue Profile
-        from manage_queues). test dry-runs the given action against request_id
-        without changing saved actions; execute re-runs all saved actions on
-        request_id. Actions also fire on incoming emails, so guard
-        email-sending actions with a condition on $request.type$. Never point
-        http/send_request at a webhook.site URL (recursion is disabled).
+        condition (id of a conditions action) and queue_id (from
+        manage_queues). update keeps whatever you leave out, also inside
+        parameters (null removes one). test is no dry run: the given action
+        and all saved ones really run on request_id, but nothing is saved.
+        execute re-runs all saved actions on request_id. Actions also fire on
+        incoming emails, so guard email-sending actions with a condition on
+        $request.type$. Never point http/send_request at a webhook.site URL
+        (recursion is disabled).
         """
 
         def _op(webhook_token: str | None) -> Awaitable[ToolResult] | ToolResult:

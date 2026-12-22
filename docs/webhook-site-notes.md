@@ -34,6 +34,8 @@ Everything here was observed against the live API (2026-09-03/04) on a Pro accou
 ## Custom Actions
 
 - 63 action types; each was run through `test-action` for real (`utils/action_types.json`, `manage_custom_actions(action="types")`). `test-action` needs `order`; with `action_id` it tests against a saved action without changing it, contrary to the docs.
+- `test-action` is not a dry run. It runs the given action and every enabled saved action of the token for real, even with `actions: false`: a saved `http` action sent its request and a saved `send_email` delivered its mail (2026-12-22). With `action_id` the given action takes the place of that saved one; the given action itself is never saved.
+- `PUT` replaces `parameters` as a whole: what the body leaves out, or sends as `null`, is gone. Parameters that do not belong to the action's type are dropped. An action without parameters comes back with `[]`, not `{}`.
 - Actions have a `name`. A `PUT` without it clears the name, so updates merge it in.
 - Actions also run on incoming emails. A `send_email` action to the token's own inbox loops unless a `condition` on `$request.type$` guards it (37 emails in a minute, seen).
 - Outbound actions (`http`, `send_request`, `slack_send_message`, schedules) pointed at a webhook.site URL are detected as recursion, disabled, and the account owner gets an email.

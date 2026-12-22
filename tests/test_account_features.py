@@ -443,6 +443,61 @@ async def test_updates_merge_into_the_saved_record() -> None:
     assert json.loads(db_put.calls[0].request.content) == {"name": "db2", "plan": "db-m"}
 
 
+# A saved http action as the API returned it live (2026-12-22).
+HTTP_ACTION = {
+    "uuid": "a1", "type": "http", "order": 1, "name": "n", "disabled": None, "queue": None, "delay": 0,
+    "condition": None, "queue_id": None,
+    "parameters": {"url": "https://example.com/", "method": "POST", "headers": "X-A: 1", "variable_name": "out"},
+}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_action_update_keeps_the_parameters_it_does_not_mention() -> None:
+    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [HTTP_ACTION]}))
+    put = respx.put(f"{BASE}/actions/a1").mock(return_value=httpx.Response(201, json=HTTP_ACTION))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        await svc.update(TOKEN, "a1", parameters={"url": "https://example.com/new"})
+        await svc.update(TOKEN, "a1", parameters={"headers": None})
+        await svc.update(TOKEN, "a1", disabled=True)
+    changed, cleared, untouched = (json.loads(call.request.content)["parameters"] for call in put.calls)
+    assert changed == {**HTTP_ACTION["parameters"], "url": "https://example.com/new"}
+    assert cleared == {"url": "https://example.com/", "method": "POST", "variable_name": "out"}
+    assert untouched == HTTP_ACTION["parameters"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_action_type_change_starts_from_the_new_parameters() -> None:
+    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [HTTP_ACTION]}))
+    put = respx.put(f"{BASE}/actions/a1").mock(return_value=httpx.Response(201, json=HTTP_ACTION))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        with pytest.raises(ValidationError, match="'log' needs parameters: text"):
+            await svc.update(TOKEN, "a1", type="log")
+        assert not put.called
+        await svc.update(TOKEN, "a1", type="log", parameters={"text": "x"})
+    assert json.loads(put.calls[0].request.content)["parameters"] == {"text": "x"}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_action_update_without_saved_parameters_or_without_the_action() -> None:
+    # An action type without parameters comes back with [] instead of {}.
+    respx.get(f"{BASE}/actions").mock(
+        return_value=httpx.Response(200, json={"data": [{**HTTP_ACTION, "type": "dont_save", "parameters": []}]})
+    )
+    put = respx.put(f"{BASE}/actions/a1").mock(return_value=httpx.Response(201, json=HTTP_ACTION))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        await svc.update(TOKEN, "a1", name="renamed")
+        with pytest.raises(ValidationError, match="No custom action 'gone'"):
+            await svc.update(TOKEN, "gone", order=2)
+    assert json.loads(put.calls[0].request.content)["name"] == "renamed"
+    assert put.call_count == 1
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_api_errors_carry_the_servers_validation_message() -> None:

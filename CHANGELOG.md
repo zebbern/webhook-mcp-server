@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A tool call with an argument the tool does not have is refused, with the closest real name, instead of running without it: `delete_all_requests(request_type="email")` used to delete everything and report success. Arguments that clients add on their own (Cursor's `random_string`, n8n's `toolCallId` and friends) are still ignored
 - `delete_all_requests` refuses a blank filter, which used to delete everything, and reports a filter webhook.site cannot read (such as a date without a time), which used to delete nothing and report success
+- `manage_custom_actions(action="update")` keeps the parameters you do not mention; changing only the `url` of an http action used to erase its method and headers. `null` removes a parameter, and an unknown `action_id` is a clear error
+- `manage_custom_actions(action="test")` is no longer described as a dry run: it really runs the given action and every enabled saved action (a saved `send_email` sent its email)
 - `search_requests` with `request_type` and `query` returns only requests that match both; webhook.site reads the space between them as OR
 
 ## [3.0.0] - 2026-09-03
