@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `respond_to_next_request` and `update_request` report a delivered reply as delivered again: webhook.site changed the Set Response status codes in late October (now `2` delivered, `1` nobody waiting), so every delivered reply was reported as a failure
 - `get_webhook_requests` returns the newest requests first; the API's own order is oldest first, so `limit=10` returned the ten oldest
 - `since` returns the oldest new requests first in `search_requests` too, so `next_since` no longer skips matches that did not fit on the page
+- `wait_for_email` and `wait_for_request` no longer time out on something that arrived: an event announced before the API could show it was dropped, and a newer event of another type hid the ones below it. There is always one last look before the timeout
+- `wait_for_email(return_existing=true)`, `wait_for_request` with a `request_type`, and `follow_email_link` find an email behind any number of newer events; they used to look at the newest 5 to 20 events of any kind
+- A wait that times out says when a matching event was already there before it began, and how to get it
 - `search_requests` with `request_type` and `query` returns only requests that match both; webhook.site reads the space between them as OR
 
 ## [3.0.0] - 2026-09-03

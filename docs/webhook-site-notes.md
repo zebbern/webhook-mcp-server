@@ -25,7 +25,8 @@ Everything here was observed against the live API (2026-09-03/04) on a Pro accou
 - Bare terms are joined with OR: `type:web alpha` returns every web request (2026-12-22). Combine filters with an explicit `AND` and parentheses: `type:web AND (alpha)`.
 - Without a `sorting` parameter the list is oldest first. Every list call here sends it.
 - An unreadable query or date (`date_to=2020-01-01` lacks the time) is a 400 "Invalid query" on the list, but the bulk `DELETE /token/{id}/request` answers 200 `{"status": true}` and removes nothing. A blank `query=` on that DELETE removes everything. `delete_all_requests` therefore refuses blanks and asks the list endpoint first.
-- A request can show up in a `type:` search a moment after it is readable by id, so an empty search result right after a capture is not proof.
+- A capture takes 0.4 to 1.3 s to appear in the list, with or without a `type:` query, and can answer 404 by id for about as long (six captures, 2026-12-22). The socket announces it earlier, with nothing but its uuid. One empty answer right after a capture proves nothing; the wait tools keep looking.
+- With a key the list endpoint allows 120 calls per minute (`x-ratelimit-limit`).
 - `request.sorting` (microsecond timestamp) is also a Custom Action variable.
 - Requests dropped by Don't Save, Rate Limit or a failed Basic Auth never appear in the API.
 - DNSHook lookups arrive with `type: dns` and the record type in `method`; every subdomain of `{id}.dnshook.site` is captured.

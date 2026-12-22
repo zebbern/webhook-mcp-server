@@ -1,4 +1,9 @@
-"""Offline tests for socket-first waiting with polling as a backstop."""
+"""Offline tests for socket-first waiting with polling as a backstop.
+
+Shapes seen live on 2026-12-22: a socket event carries only the uuid
+({"request": {"uuid": ...}, "variables": {}}), and the API can answer 404 for
+that uuid, or leave it out of the list, for about a second.
+"""
 
 from __future__ import annotations
 
@@ -57,6 +62,40 @@ def _web(uuid: str) -> dict[str, Any]:
     return {"uuid": uuid, "type": "web", "method": "POST", "content": "{}"}
 
 
+def _event(kind: str, number: int) -> dict[str, Any]:
+    return {
+        "uuid": f"{kind}{number}", "type": kind, "sorting": number, "created_at": f"2026-12-22 10:00:{number:02}",
+        "headers": {"subject": [f"Mail {number}"], "from": ["a@example.com"]} if kind == "email" else {},
+        "text_content": f"https://example.com/verify?token={number}" if kind == "email" else None,
+    }
+
+
+def _inbox(events: list[dict[str, Any]]):
+    """The list endpoint as seen live: newest first, one page, `query=type:x` as a filter."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        kind = params.get("query", "").removeprefix("type:")
+        page = [event for event in events if not kind or event["type"] == kind]
+        page.sort(key=lambda event: event["sorting"], reverse=params.get("sorting") == "newest")
+        return httpx.Response(200, json={"data": page[: int(params["per_page"])]})
+
+    return answer
+
+
+def _announce(uuid: str) -> None:
+    FakeSocket.instances[-1].push({"request": {"uuid": uuid}, "variables": {}})
+
+
+@pytest.fixture
+def fast_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services import request_service
+
+    monkeypatch.setattr(request_service, "POLL_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(request_service, "SOCKET_POLL_INTERVAL_SECONDS", 0.2)
+    monkeypatch.setattr(request_service, "LATEST_RETRY_SECONDS", 0.01)
+
+
 @pytest.fixture(autouse=True)
 def _reset_fakes() -> None:
     FakeSocket.instances.clear()
@@ -113,7 +152,7 @@ async def test_wait_for_request_returns_on_socket_event_without_polling() -> Non
 @pytest.mark.asyncio
 @respx.mock
 async def test_wait_for_email_ignores_events_for_seen_or_other_types() -> None:
-    respx.get(f"{BASE}/requests").mock(return_value=httpx.Response(200, json={"data": [_web("old")]}))
+    respx.get(f"{BASE}/requests").mock(return_value=httpx.Response(200, json={"data": [{"uuid": "old", "type": "email"}]}))
     respx.get(f"{BASE}/request/web2").mock(return_value=httpx.Response(200, json=_web("web2")))
     mail = {"uuid": "m1", "type": "email", "headers": {"subject": ["Hi"], "from": ["a@b"]}, "text_content": "code 123456"}
     respx.get(f"{BASE}/request/m1").mock(return_value=httpx.Response(200, json=mail))
@@ -166,3 +205,130 @@ async def test_wait_for_request_times_out_and_return_existing_short_circuits() -
         timed_out = await service.wait_for_request(TOKEN, timeout_seconds=1)
     assert existing.data["source"] == "existing" and existing.data["waited"] is False
     assert timed_out.success is False and timed_out.data["timeout"] is True
+
+
+# --- nothing that arrived may be lost ----------------------------------------
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_announced_email_that_cannot_be_read_yet_is_found_by_the_polls(fast_waits: None) -> None:
+    events = [_event("web", 1)]
+    respx.get(f"{BASE}/requests").mock(side_effect=_inbox(events))
+    lookup = respx.get(f"{BASE}/request/email2").mock(return_value=httpx.Response(404, json={}))
+
+    async def deliver() -> None:
+        await asyncio.sleep(0.05)
+        _announce("email2")
+        await asyncio.sleep(0.1)
+        events.append(_event("email", 2))
+
+    async with WebhookHttpClient() as client:
+        task = asyncio.create_task(deliver())
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=2)
+        await task
+    assert result.success is True and result.data["email"]["uuid"] == "email2"
+    assert result.data["source"] == "poll" and lookup.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_email_from_before_the_subscription_is_not_hidden_by_a_later_event(fast_waits: None) -> None:
+    events = [_event("web", 1)]
+    respx.get(f"{BASE}/requests").mock(side_effect=_inbox(events))
+    respx.get(f"{BASE}/request/web3").mock(return_value=httpx.Response(200, json=_event("web", 3)))
+
+    async def deliver() -> None:
+        await asyncio.sleep(0.05)
+        events.append(_event("email", 2))  # captured before the socket was subscribed: never announced
+        events.append(_event("web", 3))
+        _announce("web3")
+
+    async with WebhookHttpClient() as client:
+        task = asyncio.create_task(deliver())
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=2)
+        await task
+    assert result.success is True and result.data["email"]["uuid"] == "email2"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_wait_looks_once_more_before_giving_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services import request_service
+
+    monkeypatch.setattr(request_service, "SOCKET_POLL_INTERVAL_SECONDS", 30.0)
+    events = [_event("web", 1)]
+    respx.get(f"{BASE}/requests").mock(side_effect=_inbox(events))
+
+    async def slow_lookup(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.4)  # ends after the deadline
+        return httpx.Response(200, json=_event("web", 3))
+
+    respx.get(f"{BASE}/request/web3").mock(side_effect=slow_lookup)
+
+    async def deliver() -> None:
+        await asyncio.sleep(0.8)
+        events.extend([_event("email", 2), _event("web", 3)])
+        _announce("web3")
+
+    async with WebhookHttpClient() as client:
+        task = asyncio.create_task(deliver())
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=1)
+        await task
+    assert result.success is True and result.data["email"]["uuid"] == "email2"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_newer_events_of_other_types_do_not_hide_an_email() -> None:
+    events = [_event("web", 1), _event("email", 2), *(_event("dns", n) for n in range(3, 28))]
+    respx.get(f"{BASE}/requests").mock(side_effect=_inbox(events))
+    async with WebhookHttpClient() as client:
+        service = RequestService(client, socket_factory=_factory())
+        email = await service.wait_for_email(TOKEN, timeout_seconds=1, return_existing=True)
+        web = await service.wait_for_request(TOKEN, timeout_seconds=1, request_type="web", return_existing=True)
+        link_source = await service._load_follow_request(TOKEN, None)
+    assert email.data["source"] == "existing" and email.data["email"]["uuid"] == "email2"
+    assert web.data["source"] == "existing" and web.data["request"]["uuid"] == "web1"
+    assert link_source is not None and link_source["uuid"] == "email2"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_timeout_names_the_email_that_was_already_there() -> None:
+    respx.get(f"{BASE}/requests").mock(side_effect=_inbox([_event("email", 1), _event("email", 2), _event("web", 3)]))
+    async with WebhookHttpClient() as client:
+        service = RequestService(client, socket_factory=_factory())
+        result = await service.wait_for_email(TOKEN, timeout_seconds=1)
+        nothing = await service.wait_for_request(TOKEN, timeout_seconds=1, request_type="dns")
+    assert result.success is False and result.data["timeout"] is True
+    assert "One from 2026-12-22 10:00:02 UTC was already there" in result.message and "return_existing=true" in result.message
+    assert result.data["already_there"] == {"request_id": "email2", "created_at": "2026-12-22 10:00:02"}
+    assert nothing.message == "Timeout: No request of type 'dns' received within 1 seconds"
+    assert "already_there" not in nothing.data
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_old_event_that_moves_up_after_a_deletion_is_not_new(fast_waits: None) -> None:
+    events = [_event("web", n) for n in range(1, 9)]  # more than one page
+    respx.get(f"{BASE}/requests").mock(side_effect=_inbox(events))
+
+    async def delete_newest() -> None:
+        await asyncio.sleep(0.1)
+        del events[-3:]
+
+    async with WebhookHttpClient() as client:
+        task = asyncio.create_task(delete_newest())
+        result = await RequestService(client, socket_factory=_factory()).wait_for_request(TOKEN, timeout_seconds=1)
+        await task
+    assert result.success is False and result.data["timeout"] is True
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_failing_last_look_is_an_error_not_a_timeout() -> None:
+    respx.get(f"{BASE}/requests").mock(side_effect=[httpx.Response(200, json={"data": []}), httpx.Response(500, text="oops")])
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=1)
+    assert result.success is False and "API error during polling" in result.message and "500" in result.message
