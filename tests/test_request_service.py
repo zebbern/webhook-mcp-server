@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from models.schemas import DeleteFilters, SearchFilters
 from services.request_service import RequestService
 from services.webhook_service import WebhookService
-from utils.http_client import WebhookHttpClient
+from tests.live_client import live_client
 
 pytestmark = pytest.mark.live
 
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.live
 @pytest.fixture
 async def webhook_with_requests():
     """Create a webhook and send some requests to it."""
-    async with WebhookHttpClient() as client:
+    async with live_client() as client:
         webhook_service = WebhookService(client)
         
         # Create webhook
@@ -37,7 +37,7 @@ async def webhook_with_requests():
         await webhook_service.send_data(token, {"event": "second", "id": 2})
         await asyncio.sleep(0.3)
         await webhook_service.send_data(token, {"event": "third", "id": 3})
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(2.0)  # a capture takes up to 1.3 s to show in the list
         
         yield token, client
         
@@ -86,8 +86,7 @@ async def test_search_requests(webhook_with_requests):
     result = await service.search(token, filters)
     
     assert result.success is True
-    # Should find at least one matching request
-    assert result.data["total_found"] >= 0
+    assert result.data["total_found"] == 1
 
 
 @pytest.mark.asyncio
@@ -110,7 +109,7 @@ async def test_delete_one_request(webhook_with_requests):
 @pytest.mark.asyncio
 async def test_delete_all_requests():
     """Test bulk deleting requests."""
-    async with WebhookHttpClient() as client:
+    async with live_client() as client:
         webhook_service = WebhookService(client)
         request_service = RequestService(client)
         
@@ -119,20 +118,17 @@ async def test_delete_all_requests():
         token = create_result.data["token"]
         
         await webhook_service.send_data(token, {"test": "data"})
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(2.0)
+        assert (await request_service.get_all(token, limit=10)).data["total_requests"] == 1
         
         # Delete all
         result = await request_service.delete_all(token)
         
         assert result.success is True
         
-        # Wait for delete to propagate
-        await asyncio.sleep(1.0)
-        
-        # Verify empty (allow for eventual consistency)
+        await asyncio.sleep(2.0)
         all_result = await request_service.get_all(token, limit=10)
-        # API may have eventual consistency, so we just verify the delete succeeded
-        assert result.data["status_code"] in [200, 204]
+        assert all_result.data["requests"] == []
         
         # Cleanup
         await webhook_service.delete(token)
@@ -141,7 +137,7 @@ async def test_delete_all_requests():
 @pytest.mark.asyncio
 async def test_get_latest_request_empty_webhook():
     """Test getting latest request from empty webhook."""
-    async with WebhookHttpClient() as client:
+    async with live_client() as client:
         webhook_service = WebhookService(client)
         request_service = RequestService(client)
         

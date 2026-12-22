@@ -90,7 +90,10 @@ class StatusService:
 
         problems = []
         if not key_set:
-            problems.append("No WEBHOOK_SITE_API_KEY: URLs expire after 7 days and account tools (list_webhooks, manage_*) return 401.")
+            problems.append(
+                "No WEBHOOK_SITE_API_KEY: URLs expire after 7 days, webhook.site may limit this IP address to one new URL "
+                "a day until it is verified, and account tools (list_webhooks, manage_*) return 401."
+            )
         if key_set and not report["account"].get("authenticated", True):
             problems.append("The API rejected WEBHOOK_SITE_API_KEY.")
         if not report["account"].get("reachable", False):

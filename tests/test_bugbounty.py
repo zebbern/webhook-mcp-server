@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from services.bugbounty_service import BugBountyService
 from services.webhook_service import WebhookService
-from utils.http_client import WebhookHttpClient
+from tests.live_client import live_client
 
 pytestmark = pytest.mark.live
 
@@ -21,7 +21,7 @@ pytestmark = pytest.mark.live
 @pytest.fixture
 async def bounty_and_token():
     """Create a webhook and bounty service, then clean up."""
-    async with WebhookHttpClient() as client:
+    async with live_client() as client:
         webhooks = WebhookService(client)
         bounty = BugBountyService(client)
         created = await webhooks.create()

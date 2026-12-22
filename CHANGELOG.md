@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `delete_all_requests` and `export_webhook_data` take `request_type`. A filtered delete reports how many requests it `matched`
 
+### Changed
+
+- `mcp` is limited to versions below 3 and `httpx` below 1, so a new major version of either cannot break an installed server
+- `server_status` and the README say that webhook.site may let an unverified IP address create only one URL a day without an API key
+
 ### Fixed
 
 - A tool call with an argument the tool does not have is refused, with the closest real name, instead of running without it: `delete_all_requests(request_type="email")` used to delete everything and report success. Arguments that clients add on their own (Cursor's `random_string`, n8n's `toolCallId` and friends) are still ignored

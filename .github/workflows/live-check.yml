@@ -3,11 +3,16 @@ name: Live API check
 # webhook.site changes without notice. Once a day, drive the real server over
 # stdio and call every tool against the live API (creates and deletes its own
 # tokens). Needs the WEBHOOK_SITE_API_KEY repository secret; skips without it.
+# A failing night opens one issue, the next passing night closes it.
 
 on:
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
 
 jobs:
   live-tool-check:
@@ -30,15 +35,37 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
+      # One night in eight webhook.site dropped a connection or answered late, so
+      # both steps get a second try before they count as failed.
       - name: Exercise every tool against webhook.site
+        if: ${{ env.WEBHOOK_SITE_API_KEY != '' }}
         run: |
-          if [ -z "$WEBHOOK_SITE_API_KEY" ]; then
-            echo "WEBHOOK_SITE_API_KEY secret not configured; skipping"
-            exit 0
-          fi
+          python scripts/live_tool_check.py && exit 0
+          echo "::warning::The first run failed, trying once more"
           python scripts/live_tool_check.py
 
       - name: Authenticated pytest tier
+        if: ${{ !cancelled() && env.WEBHOOK_SITE_API_KEY != '' }}
         run: |
-          if [ -z "$WEBHOOK_SITE_API_KEY" ]; then exit 0; fi
-          pytest -m live_auth -v
+          pytest -m live_auth -v && exit 0
+          echo "::warning::The first run failed, trying the failed tests once more"
+          pytest -m live_auth -v --last-failed
+
+      - name: Open an issue on failure, close it when the check passes again
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Nightly live API check is failing
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ job.status }}
+        run: |
+          issue=$(gh issue list --app github-actions --json number,title \
+            --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [ "$RESULT" = success ]; then
+            if [ -n "$issue" ]; then gh issue close "$issue" --comment "Passed again: $RUN_URL"; fi
+          elif [ -z "$issue" ]; then
+            gh issue create --title "$TITLE" --body "First failing run: $RUN_URL
+
+          Either webhook.site changed or a tool broke. The log names the failed checks."
+          fi

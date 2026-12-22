@@ -1,6 +1,6 @@
 # webhook.site behaviour this server relies on
 
-Everything here was observed against the live API (2026-09-03/04) on a Pro account, not taken from the docs. Where the official docs say something else, that is noted. The code comments and `CHANGELOG.md` reference these facts; when the platform changes, `scripts/live_tool_check.py` is what notices.
+Everything here was observed against the live API on a Pro account (2026-09-03/04, later findings carry their date), not taken from the docs. Where the official docs say something else, that is noted. The code comments and `CHANGELOG.md` reference these facts; when the platform changes, `scripts/live_tool_check.py` is what notices.
 
 ## Tokens (URLs)
 
@@ -13,6 +13,7 @@ Everything here was observed against the live API (2026-09-03/04) on a Pro accou
 - `GET /token/{alias}` returns the token although the docs say aliases are not accepted in API URLs. Sub-resource paths such as `/token/{alias}/requests` do 404, so every tool resolves an alias to the UUID once and uses the UUID from then on.
 - Alias lookups are cached by webhook.site for about 120 s. After a settings change, the alias URL keeps answering with the previous settings until that cache expires; the UUID URL reflects the change immediately. `configure_webhook` reports this as `alias_cache_note`.
 - Capture forms that all work: `https://webhook.site/{id}[/any/path]`, `https://{id}.webhook.site`, and `https://webhook.site/{id}/{status}`, which forces that response status (`force_status_url` in `get_webhook_info`).
+- Without a key, `POST /token` answers 403 "this IP address can create 1 URL(s) per day" after the first one, with a link to verify the address (2026-12-22).
 - `POST /token` is rate limited (the docs say 10/min free, 60/min paid). A 429 with `Retry-After` up to `WEBHOOK_MCP_RATE_LIMIT_MAX_WAIT` seconds is waited out once.
 
 ## Requests and search

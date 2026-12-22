@@ -192,7 +192,7 @@ If the request to a verification link completes and then redirects somewhere tha
 
 ## Tools Reference
 
-Everything works without an account on anonymous 7-day URLs. With `WEBHOOK_SITE_API_KEY` set, URLs are permanent and the account tools unlock the features of your plan. Every `webhook_token` accepts the UUID, an alias, a pasted `https://webhook.site/...` URL or the inbox address. Full parameters for each tool: [docs/TOOLS.md](docs/TOOLS.md).
+Without an account, URLs last 7 days, and webhook.site may let you create only one a day until you verify your IP address; its error message has the link. With `WEBHOOK_SITE_API_KEY` set, URLs are permanent and the account tools unlock the features of your plan. Every `webhook_token` accepts the UUID, an alias, a pasted `https://webhook.site/...` URL or the inbox address. Full parameters for each tool: [docs/TOOLS.md](docs/TOOLS.md).
 
 <!-- tools:start -->
 
@@ -378,8 +378,8 @@ Layout: `server.py` (entry point and lifespan), `handlers/tools.py` (tool regist
 ## Requirements
 
 - Python 3.10+
-- `mcp >= 2.0.0`
-- `httpx >= 0.26.0`, `httpcore >= 1.0.0`, `anyio >= 4.0.0`
+- `mcp >= 2.0.0, < 3`
+- `httpx >= 0.26.0, < 1`, `httpcore >= 1.0.0`, `anyio >= 4.0.0`
 - `python-socketio[asyncio_client] >= 5.11.0` (real-time waiting; the tools fall back to polling without it)
 
 ---

@@ -19,7 +19,7 @@ Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds th
 WEBHOOK_SITE_API_KEY=... python scripts/live_tool_check.py --record tests/recordings/live
 ```
 
-Drives `server.py` over stdio like a real client, calls every tool, verifies effects (the alias answers, the email arrived, the held request got the mocked response), deletes everything it created, and refreshes the recordings. Run it after any change to a service or tool, then run the offline suite so the replay matches. `.github/workflows/live-check.yml` runs it nightly.
+Drives `server.py` over stdio like a real client, calls every tool, verifies effects (the alias answers, the email arrived, the held request got the mocked response), deletes everything it created, and refreshes the recordings. Run it after any change to a service or tool, then run the offline suite so the replay matches. `.github/workflows/live-check.yml` runs it nightly together with the `live_auth` tier, tries again once after a failure, and opens an issue when that fails too.
 
 Recordings (`tests/recordings/`):
 
@@ -34,9 +34,11 @@ Personal data is replaced at record time (`utils/recorder.py`) with same-length 
 ## 3. Live pytest tiers
 
 ```bash
-pytest -m live         # anonymous URLs, no key
+pytest -m live         # basics; uses WEBHOOK_SITE_API_KEY when set, else anonymous URLs
 pytest -m live_auth    # needs WEBHOOK_SITE_API_KEY: real sign-up flow, socket wait, account listing
 ```
+
+Without a key webhook.site lets an unverified IP address create one URL a day, so `pytest -m live` skips most tests then and says why.
 
 The `live_auth` job in `.github/workflows/test.yml` runs on pushes when the `WEBHOOK_SITE_API_KEY` secret exists.
 
