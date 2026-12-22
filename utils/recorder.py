@@ -30,6 +30,11 @@ REDACTED_API_KEY = "00000000-0000-4000-8000-0000000000ee"
 # The tool call this task is running. The SDK runs every call in its own task.
 _current_call: ContextVar[int] = ContextVar("recorded_tool_call", default=0)
 _IPV4 = re.compile(r"\b(?!127\.|10\.|192\.168\.|0\.0\.0\.0)(?:\d{1,3}\.){3}\d{1,3}\b")
+# Eight groups, or fewer around a "::". A time of day or a MAC address is neither.
+_IPV6 = re.compile(
+    r"(?<![\w:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6})(?![\w:])",
+    re.IGNORECASE,
+)
 
 
 def _fake_email(match: re.Match[str]) -> str:
@@ -46,6 +51,10 @@ _FAKE_IPS = {7: "1.0.0.1", 8: "10.0.0.1", 9: "10.0.0.10", 10: "10.0.0.100", 11: 
 
 def _fake_ip(match: re.Match[str]) -> str:
     return _FAKE_IPS.get(len(match.group(0)), "203.0.113.10")
+
+
+def _fake_ipv6(match: re.Match[str]) -> str:
+    return "2001:db8:1111:1111:1111:1111:1111:1111"[: len(match.group(0))]  # 2001:db8 is for documentation
 
 
 # Where the recording was made, and whose account it was. Everyone on the team becomes the
@@ -110,7 +119,7 @@ def sanitize(value: Any) -> Any:
             value = _sanitize_csv(value)
         value = _USER_PATH.sub(str(_STAND_INS["user_id"]), value)
         value = _EMAIL.sub(_fake_email, value)
-        value = _IPV4.sub(_fake_ip, value)
+        value = _IPV6.sub(_fake_ipv6, _IPV4.sub(_fake_ip, value))
         api_key = os.environ.get("WEBHOOK_SITE_API_KEY", "").strip()
         if api_key and api_key in value:
             # Belt and braces: the key never belongs in a recording, whatever path it took.

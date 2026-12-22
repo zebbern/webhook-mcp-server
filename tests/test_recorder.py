@@ -63,6 +63,12 @@ def test_a_recording_does_not_say_where_or_on_whose_account_it_was_made() -> Non
     assert sanitize(variable) == variable
 
 
+def test_public_addresses_are_replaced_at_their_length() -> None:
+    text = "from 198.51.100.7 and [2a02:26f0:1180::17], then 2a02:26f0:1180:21:0:0:5435:1234 at 18:41:49"
+    assert sanitize(text) == "from 203.0.113.10 and [2001:db8:1111:1111], then 2001:db8:1111:1111:1111:1111:11 at 18:41:49"
+    assert sanitize("10.0.0.7 aa:bb:cc:dd:ee:ff std::map ::1") == "10.0.0.7 aa:bb:cc:dd:ee:ff std::map ::1"
+
+
 def test_a_recorded_csv_export_hides_the_same_columns() -> None:
     exports = [e["response"] for e in _recorded()[0] if e.get("url", "").endswith("/requests/export") and e["status"] == 200]
     real = exports[0].replace(',Country,ZZ,Region,City,64496,"Example Network",', ',Freedonia,FD,North,Springfield,3320,"The ""Big"", Telecom",')
