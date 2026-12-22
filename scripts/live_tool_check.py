@@ -2,7 +2,7 @@
 
 Starts ``server.py`` as a subprocess, talks to it over stdio with the official MCP
 client (so schemas, serialization and the lifespan run exactly as a client sees
-them), calls all 28 tools with real side effects, and deletes everything it made.
+them), calls every tool with real side effects, and deletes everything it made.
 
 Usage:
     WEBHOOK_SITE_API_KEY=... python scripts/live_tool_check.py [--record DIR]
@@ -159,6 +159,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(len(page.get("requests", [])) == 2 and page.get("pagination", {}).get("is_last_page") is False, "get_webhook_requests page 1 of many", json.dumps(page.get("pagination")))
             page2 = await c.call("get_webhook_requests", webhook_token=token_a, limit=2, page=2)
             c.expect(len(page2.get("requests", [])) >= 1, "get_webhook_requests page 2", f"{len(page2.get('requests', []))} items")
+            order = [r["sorting"] for r in page["requests"] + page2["requests"]]
+            c.expect(bool(page["requests"][0].get("attachments")) and order == sorted(order, reverse=True), "get_webhook_requests lists the newest first (the upload)", str(order))
 
             found = await c.call("search_requests", webhook_token=token_a, query="method:PUT", limit=10)
             c.expect(found.get("total_found") == 2 and all(r["method"] == "PUT" for r in found["requests"]), "search_requests method:PUT", f"{found.get('total_found')} found")
@@ -179,6 +181,11 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             links = await c.call("extract_links_from_request", webhook_token=token_a, request_id=None)
             noted = await c.call("update_request", webhook_token=token_a, request_id=file_req["uuid"], note="checked by live_tool_check")
             c.expect(noted.get("note") == "checked by live_tool_check", "update_request stored the note", noted.get("note_path", ""))
+
+            def event_record(request_id: str) -> dict[str, Any]:
+                """The event as webhook.site keeps it; no tool shows its custom action output."""
+                headers = {"Api-Key": api_key, "Accept": "application/json"}
+                return httpx.get(f"{SITE}/token/{token_a}/request/{request_id}", headers=headers, timeout=30).json()
 
             # dynamic response: token listens 5s, we answer the pending request (no socket listener attached)
             await c.call("configure_webhook", webhook_token=token_a, listen=5)
@@ -229,6 +236,12 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             after_update = await c.call("manage_custom_actions", webhook_token=token_a, action="list")
             renamed = next((a for a in after_update.get("actions", []) if a.get("uuid") == log_id), {})
             c.expect(renamed.get("name") == "live check log", "manage_custom_actions update keeps the name (a bare PUT drops it)", str(renamed.get("name")))
+            kept = await c.call("manage_custom_actions", webhook_token=token_a, action="create", type="set_variable", order=4, parameters={"name": "kept", "value": "before"})
+            kept_id = kept.get("action", {}).get("uuid")
+            await c.call("manage_custom_actions", webhook_token=token_a, action="update", action_id=kept_id, parameters={"value": "after"})
+            chain = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="log", order=8, parameters={"text": "kept is $kept$"}, request_id=file_req["uuid"])
+            c.expect("kept is after" in json.dumps(chain.get("result", {})), "updating one parameter keeps the others, and test runs the saved actions too", json.dumps(chain.get("result", {}).get("output", {}))[-90:])
+            await c.call("manage_custom_actions", webhook_token=token_a, action="delete", action_id=kept_id)
             regex_cond = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="conditions", parameters={"conditions": [{"input": "abc123", "operator": "regex", "value": "/^[a-z]+\\d+$/"}], "mode": "all", "action": "noop"}, request_id=file_req["uuid"])
             c.expect("1 of 1 conditions matched" in json.dumps(regex_cond.get("result", {})), "conditions action accepts the regex operator", json.dumps(regex_cond.get("result", {}))[:80])
             math_var = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="set_variable", parameters={"name": "m", "value": "round(1 + 2.5, 0)", "mode": "math"}, request_id=file_req["uuid"])
@@ -301,6 +314,9 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(dns_hit.get("request", {}).get("type") == "dns" and bool(dns_hit["request"].get("method")), "wait_for_request captured a DNSHook lookup", f"source={dns_hit.get('source')} record={dns_hit.get('request', {}).get('method')}")
             dns_found = await c.call("search_requests", webhook_token=token_a, request_type="dns")
             c.expect(dns_found.get("total_found", 0) >= 1, "search_requests request_type=dns", f"{dns_found.get('total_found')} found")
+            web_puts = await c.call("search_requests", webhook_token=token_a, request_type="web", query="method:PUT")
+            dns_puts = await c.call("search_requests", webhook_token=token_a, request_type="dns", query="method:PUT")
+            c.expect(web_puts.get("total_found") == 2 and dns_puts.get("total_found") == 0, "search_requests needs request_type and query to match", f"web={web_puts.get('total_found')} dns={dns_puts.get('total_found')}")
 
             # --- token settings that change behaviour ----------------------------------
             cloned = await c.call("configure_webhook", clone_from=token_b)
@@ -318,7 +334,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             await c.call("send_requests", webhook_token=token_a, data={"actions": "off"})
             await asyncio.sleep(1.5)
             silent = await c.call("get_request", webhook_token=token_a)
-            c.expect(not silent.get("request", {}).get("custom_action_output"), "actions=false skips custom actions", "")
+            with_actions, without = event_record(waited["request"]["uuid"]), event_record(silent["request"]["uuid"])
+            c.expect(bool(with_actions["custom_action_output"]) and not without["custom_action_output"], "actions=false skips custom actions", f"on={str(with_actions['custom_action_output'])[:60]} off={without['custom_action_output']}")
             await c.call("configure_webhook", webhook_token=token_a, actions=True)
             aged = await c.call("delete_all_requests", webhook_token=token_a, date_to="now-7d")
             c.expect(aged.get("success") is True, "delete_all_requests with a date expression", aged.get("message", "")[:60])
@@ -366,7 +383,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 mine = next((t for t in tpls.get("templates", []) if t.get("id") == tpl_id), {})
                 c.expect(mine.get("name", "").endswith("-2") and len(mine.get("actions") or []) == 1, "manage_templates update kept name and actions", f"name={mine.get('name')} actions={len(mine.get('actions') or [])}")
 
-            sched = await c.call("manage_schedules", action="create", name=f"mcp-check-{token_a[:6]}", interval="daily", request_url=f"{SITE}/{token_b}", request_method="GET", timeout=10, require_cert_expiry=30)
+            sched = await c.call("manage_schedules", action="create", name=f"mcp-check-{token_a[:6]}", interval="daily", request_url="https://example.com/", request_method="GET", timeout=10, require_cert_expiry=30)
             c.expect(sched.get("schedule", {}).get("require_cert_expiry") == 30, "manage_schedules require_cert_expiry (undocumented field) persists", str(sched.get("schedule", {}).get("require_cert_expiry")))
             sched_id = sched.get("schedule", {}).get("id")
             if sched_id:
@@ -381,19 +398,19 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 c.expect(any(s.get("id") == sched_id for s in scheds.get("schedules", [])), "manage_schedules list", "")
 
             dbs = await c.call("manage_databases", action="list")
-            db = await c.call("manage_databases", expect_success=None, action="create", name=f"mcp-check-{token_a[:6]}", plan="db-s")
+            db = await c.call("manage_databases", action="create", name=f"mcp-check-{token_a[:6]}", plan="db-s")
             db_id = db.get("database", {}).get("id")
             if db_id:
                 cleanup.append(("manage_databases", {"action": "delete", "database_id": str(db_id)}))
                 q = await c.call("manage_databases", action="query", database_id=str(db_id), query="select 1 as one")
                 c.expect(q.get("result") == [{"one": 1}], "manage_databases query", str(q.get("result")))
+                bound = await c.call("manage_databases", action="query", database_id=str(db_id), query="select ?::text as word", params=["bound"])
+                c.expect(bound.get("result") == [{"word": "bound"}], "manage_databases query binds params", str(bound.get("result")))
                 await c.call("manage_databases", action="update", database_id=str(db_id), name=f"mcp-check-{token_a[:6]}-2")
                 whdb = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="database", parameters={"type": "whdb", "db_id": db_id, "statement": "select 1 as one", "params": [], "variable_name": "db"}, request_id=file_req["uuid"])
                 whdb_out = " ".join(whdb.get("result", {}).get("output", {}).get("00000000-0000-4000-0000-000000000000", []))
                 whdb_vars = whdb.get("result", {}).get("variables", {})
                 c.expect("Statement executed" in whdb_out and whdb_vars.get("db.0.one") == 1, "database action type=whdb queries a Webhook.site Database", f"{whdb_out[:60]} db.0.one={whdb_vars.get('db.0.one')}")
-            else:
-                c.expect(True, "manage_databases create not available on this plan (reported, not failed)", db.get("message", "")[:80])
 
             users = await c.call("manage_users", action="list")
             me = (users.get("users") or [{}])[0]
@@ -416,6 +433,16 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(len(searched.get("requests", [])) == 1, "search_requests combines a query with since", f"{len(searched.get('requests', []))} matches")
 
             # --- deletes ------------------------------------------------------------
+            unreadable = await c.call("delete_all_requests", expect_success=False, webhook_token=token_a, date_to="2020-01-01")
+            c.expect("nothing was deleted" in unreadable.get("message", ""), "delete_all_requests refuses a filter webhook.site cannot read", unreadable.get("message", "")[:80])
+            # Refused before the server counts it, so c.call would shift the numbering of the recordings.
+            typo = await session.call_tool("delete_all_requests", {"webhook_token": token_a, "typ": "dns"})
+            by_type = await c.call("delete_all_requests", webhook_token=token_a, request_type="dns")
+            c.expect(typo.is_error is True and by_type.get("matched", 0) >= 1, "an unknown argument is refused and deletes nothing", f"{typo.content[0].text[:80]} matched={by_type.get('matched')}")
+            await asyncio.sleep(2)
+            dns_left = await c.call("search_requests", webhook_token=token_a, request_type="dns")
+            web_left = await c.call("search_requests", webhook_token=token_a, request_type="web")
+            c.expect(dns_left.get("total_found") == 0 and web_left.get("total_found", 0) > 2, "delete_all_requests by type leaves the other types", f"dns={dns_left.get('total_found')} web={web_left.get('total_found')}")
             await c.call("delete_request", webhook_token=token_a, request_id=file_req["uuid"])
             bulk = await c.call("delete_all_requests", webhook_token=token_a, query="method:PUT")
             await asyncio.sleep(1)
@@ -432,9 +459,13 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(not left, "cleanup: created tokens deleted", f"left={left}")
 
         if record_dir is not None:
-            from utils.recorder import sanitize
+            from utils.recorder import drop_other_objects, sanitize
 
             calls = sorted(c.calls, key=lambda item: item["seq"])
+            http_log = record_dir / "http.jsonl"
+            exchanges = [json.loads(line) for line in http_log.read_text(encoding="utf-8").splitlines()]
+            drop_other_objects(exchanges, calls)
+            http_log.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in exchanges), encoding="utf-8")
             # Team member names appear as plain arguments (manage_users update); scrub them too.
             names = {
                 user.get("name")

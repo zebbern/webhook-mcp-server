@@ -9,7 +9,7 @@ pip install -e ".[dev]"
 pytest -m "not live and not live_auth"
 ```
 
-Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds the recorded HTTP exchanges from a real run through the current code and expects the recorded tool results. A mismatch means a regression or a platform change, never a guess.
+Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds the recorded HTTP exchanges from a real run through the current code and expects the same requests to be sent and the same tool results to come out. A mismatch means a regression or a platform change, never a guess. After a deliberate change to a request, record again.
 
 `tests/test_docs_current.py` fails when `docs/TOOLS.md` or the README tool tables are stale (`python scripts/gen_tool_docs.py` regenerates both) or when the badge count is wrong.
 
@@ -19,7 +19,7 @@ Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds th
 WEBHOOK_SITE_API_KEY=... python scripts/live_tool_check.py --record tests/recordings/live
 ```
 
-Drives `server.py` over stdio like a real client, calls every tool (186 checks), verifies effects (the alias answers, the email arrived, the held request got the mocked response), deletes everything it created, and refreshes the recordings. Run it after any change to a service or tool, then run the offline suite so the replay matches. `.github/workflows/live-check.yml` runs it nightly.
+Drives `server.py` over stdio like a real client, calls every tool, verifies effects (the alias answers, the email arrived, the held request got the mocked response), deletes everything it created, and refreshes the recordings. Run it after any change to a service or tool, then run the offline suite so the replay matches. `.github/workflows/live-check.yml` runs it nightly.
 
 Recordings (`tests/recordings/`):
 
@@ -29,7 +29,7 @@ Recordings (`tests/recordings/`):
 | `live/tools.json` | the same run (every tool call with arguments and result) | replay tests |
 | `action_types_live.json` | `scripts/verify_action_types.py` | `utils/action_types.json` (`verified` blocks) |
 
-Personal data is replaced at record time (`utils/recorder.py`) with same-length stand-ins so truncated previews replay identically: mailboxes become `userxxx@example.com`-style addresses, public IPs `203.0.113.10`, user names `Recorded User`, and the active API key `00000000-0000-4000-8000-0000000000ee`. Every token in a recording was deleted at the end of its run.
+Personal data is replaced at record time (`utils/recorder.py`) with same-length stand-ins so truncated previews replay identically: mailboxes become `userxxx@example.com`-style addresses, public IPs `203.0.113.10`, user names `Recorded User`, and the active API key `00000000-0000-4000-8000-0000000000ee`. Recordings are public, so whatever was on the account before the run is left out of them, and every token in them was deleted when it ended.
 
 ## 3. Live pytest tiers
 

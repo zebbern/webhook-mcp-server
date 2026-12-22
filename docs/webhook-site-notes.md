@@ -49,6 +49,7 @@ Everything here was observed against the live API (2026-09-03/04) on a Pro accou
 - `set_variable` has modes `text`, `random`, `random_number` (`random_number.from/to`), `date` and `math` (`round(1 + 2.5, 0)` set 4).
 - `text_map` uses the condition operator codes (`ew`, `ct`, ...), not their spelled-out names.
 - `database` accepts `type: whdb` with `db_id` (a Webhook.site Database) and always wants `params` (`[]` when unused).
+- `POST /databases/{id}/query` binds `?` (list) and `:name` (object) `params`. It is PostgreSQL, so a bare placeholder in a select list needs a cast: `select ?::text`. `$1` is accepted and comes back `null` (2026-12-22).
 - `send_request` is legacy (the editor no longer offers it). The editor refuses `queue` on `modify_response`, `dont_save` and `rate_limit`; the API accepts it.
 - Queue Profiles live at `/queues` (not in the API docs): `name`, `amount`, `duration`, `expiry`, `delay`; `GET /queues/{id}` 404s, the list is the source. Actions reference one through `queue_id`.
 - Schedules accept `require_cert_expiry` (days) in addition to the documented fields; `run-now` answers 302.
