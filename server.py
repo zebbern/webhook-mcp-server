@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 
 from mcp.server import MCPServer
 
+from handlers.strict_arguments import StrictArgumentsServer
 from handlers.tools import register_tools
 from models.app_context import AppContext
 from services.account_service import AccountService
@@ -54,7 +55,7 @@ async def app_lifespan(_server: MCPServer[AppContext]) -> AsyncIterator[AppConte
         )
 
 
-mcp = MCPServer("webhook-site-mcp", lifespan=app_lifespan)
+mcp = StrictArgumentsServer("webhook-site-mcp", lifespan=app_lifespan)
 register_tools(mcp)
 
 

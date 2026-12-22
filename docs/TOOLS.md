@@ -66,14 +66,16 @@ configure_webhook for custom responses, alias, expiry or request_limit.
 
 *destructive, idempotent*
 
-Clear captured events on a webhook, optionally by date or search query.
+Clear captured events on a webhook: all, or by type, date or search query.
 
 Use to reset an inbox before a new sign-up or test run. date_to='now-7d'
-deletes everything older than a week.
+deletes everything older than a week. Returns matched, the number of
+events the filter selected.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `webhook_token` | string | yes |  |
+| `request_type` | `web` | `email` | `dns` |  |  |
 | `date_from` | string |  |  |
 | `date_to` | string |  |  |
 | `query` | string |  |  |
@@ -131,6 +133,7 @@ through up to limit events; csv returns the account's CSV export
 | `webhook_token` | string | yes |  |
 | `format` | `json` | `csv` |  | `json` |
 | `limit` | integer |  | `100` |
+| `request_type` | `web` | `email` | `dns` |  |  |
 | `query` | string |  |  |
 | `date_from` | string |  |  |
 | `date_to` | string |  |  |

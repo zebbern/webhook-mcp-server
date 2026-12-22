@@ -498,20 +498,24 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     async def delete_all_requests(
         webhook_token: Token,
         ctx: Context[AppContext],
+        request_type: RequestType | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
         query: str | None = None,
     ) -> dict[str, Any]:
-        """Clear captured events on a webhook, optionally by date or search query.
+        """Clear captured events on a webhook: all, or by type, date or search query.
 
         Use to reset an inbox before a new sign-up or test run. date_to='now-7d'
-        deletes everything older than a week.
+        deletes everything older than a week. Returns matched, the number of
+        events the filter selected.
         """
 
         def _op(webhook_token: str) -> Awaitable[ToolResult]:
-            filters = None
-            if any(value is not None for value in (date_from, date_to, query)):
-                filters = DeleteFilters(date_from=date_from, date_to=date_to, query=query)
+            for name, value in (("date_from", date_from), ("date_to", date_to), ("query", query)):
+                # A blank filter would be dropped and the call would delete everything.
+                if value is not None and not value.strip():
+                    raise ValidationError(f"{name} is blank, nothing was deleted. Leave it out to delete everything.")
+            filters = DeleteFilters(request_type=request_type, date_from=date_from, date_to=date_to, query=query)
             return _app(ctx).requests.delete_all(webhook_token, filters)
 
         return await _execute(_op, ctx, webhook_token)
@@ -522,6 +526,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         ctx: Context[AppContext],
         format: ExportFormat = "json",
         limit: int = 100,
+        request_type: RequestType | None = None,
         query: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -540,6 +545,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
                 webhook_token,
                 limit=limit,
                 format=format,
+                request_type=request_type,
                 query=query,
                 date_from=date_from,
                 date_to=date_to,

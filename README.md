@@ -226,7 +226,7 @@ Everything works without an account on anonymous 7-day URLs. With `WEBHOOK_SITE_
 | `update_request` | Attach a note to a captured request, or set its dynamic response. |
 | `download_request_file` | Download an uploaded file or email attachment (base64) by its file_id. |
 | `delete_request` | Delete one captured HTTP, email, or DNS event by request id. |
-| `delete_all_requests` | Clear captured events on a webhook, optionally by date or search query. |
+| `delete_all_requests` | Clear captured events on a webhook: all, or by type, date or search query. |
 | `export_webhook_data` | Full dump of captured events with HTML and untruncated bodies, as JSON or CSV. |
 
 #### Real-time

@@ -54,6 +54,17 @@ class WebhookConfig:
         return payload
 
 
+def combine_query(request_type: str | None, query: str | None) -> str | None:
+    """One search query for an event type plus the caller's own query.
+
+    webhook.site joins bare terms with OR ("type:web alpha" returned every web
+    request, seen live), so the two parts need an explicit AND.
+    """
+    if request_type and query:
+        return f"type:{request_type} AND ({query})"
+    return f"type:{request_type}" if request_type else query or None
+
+
 def with_since(query: str | None, since: int) -> str:
     """Append a `sorting` cursor to a search query (verified live: sorting:>N returns only newer requests)."""
     cursor = f"sorting:>{since}"
@@ -88,15 +99,11 @@ class SearchFilters:
         """Convert to query parameters."""
         params: dict[str, Any] = {"per_page": self.limit, "sorting": self.sorting, "page": self.page}
 
-        query_parts = []
-        if self.request_type:
-            query_parts.append(f"type:{self.request_type}")
-        if self.query:
-            query_parts.append(self.query)
-        if query_parts:
-            params["query"] = " ".join(query_parts)
+        query = combine_query(self.request_type, self.query)
         if self.since is not None:
-            params["query"] = with_since(params.get("query"), self.since)
+            query = with_since(query, self.since)
+        if query:
+            params["query"] = query
 
         if self.date_from:
             params["date_from"] = self.date_from
@@ -113,11 +120,13 @@ class DeleteFilters:
         date_from: Delete from date (format: yyyy-MM-dd HH:mm:ss or 'now-7d')
         date_to: Delete until date (format: yyyy-MM-dd HH:mm:ss or 'now-7d')
         query: Delete only matching requests
+        request_type: Delete only this type ('web', 'email', 'dns')
     """
 
     date_from: str | None = None
     date_to: str | None = None
     query: str | None = None
+    request_type: str | None = None
 
     def to_params(self) -> dict[str, str]:
         """Convert to query parameters."""
@@ -126,8 +135,9 @@ class DeleteFilters:
             params["date_from"] = self.date_from
         if self.date_to:
             params["date_to"] = self.date_to
-        if self.query:
-            params["query"] = self.query
+        query = combine_query(self.request_type, self.query)
+        if query:
+            params["query"] = query
         return params
 
 

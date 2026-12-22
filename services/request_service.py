@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 import httpx
 
-from models.schemas import DeleteFilters, SearchFilters, ToolResult, with_since
+from models.schemas import DeleteFilters, SearchFilters, ToolResult, combine_query, with_since
 from utils.email_extract import (
     combined_request_text,
     extract_auth_links,
@@ -377,31 +377,46 @@ class RequestService:
         filters: DeleteFilters | None = None,
     ) -> ToolResult:
         """Delete all requests, optionally filtered.
-        
+
+        A filtered DELETE answers 200 {"status": true} even when webhook.site could not
+        read the filter and removed nothing (seen live: date_to="2026-13-45", or a date
+        without a time). The list endpoint rejects the same filter with a 400, so ask it
+        first; its total is also how many requests are about to go.
+
         Args:
             webhook_token: The webhook UUID
-            filters: Optional DeleteFilters for date range/query
-            
+            filters: Optional DeleteFilters for type/date range/query
+
         Returns:
             ToolResult indicating success/failure
         """
         params = filters.to_params() if filters else {}
-        
+        matched: int | None = None
+        if params:
+            try:
+                listed = await self._client.get(f"/token/{webhook_token}/requests", params={**params, "per_page": 1})
+            except WebhookApiError as exc:
+                if exc.status_code != 400:
+                    raise
+                raise ValidationError(
+                    f"webhook.site cannot read this filter, so nothing was deleted: {params}. "
+                    "Dates are 'yyyy-MM-dd HH:mm:ss' or expressions like now-7d."
+                ) from exc
+            matched = listed.get("total")
+
         status_code = await self._client.delete(
             f"/token/{webhook_token}/request",
             params=params if params else None,
         )
         success = status_code in [200, 204]
-        
-        filter_desc = ""
-        if params:
-            filter_desc = f" matching filters: {params}"
-        
+        done = f"Deleted requests matching {params}: {matched}" if params else "Requests deleted successfully"
+
         return ToolResult(
             success=success,
-            message=f"Requests deleted successfully{filter_desc}" if success else "Failed to delete requests",
+            message=done if success else "Failed to delete requests",
             data={
                 "filters_applied": params if params else "none (all requests)",
+                **({"matched": matched} if params else {}),
                 "status_code": status_code,
             }
         )
@@ -1090,6 +1105,7 @@ class RequestService:
         date_from: str | None = None,
         date_to: str | None = None,
         sorting: str = "newest",
+        request_type: str | None = None,
     ) -> ToolResult:
         """Export requests with full bodies as JSON (paged) or as the API's CSV file.
 
@@ -1097,15 +1113,16 @@ class RequestService:
             webhook_token: The webhook UUID
             limit: Maximum number of requests to export (up to 10000)
             format: 'json' walks the requests list; 'csv' uses /requests/export (paid plans)
-            query, date_from, date_to: Same filters as search_requests
+            request_type, query, date_from, date_to: Same filters as search_requests
             sorting: 'newest' or 'oldest'
 
         Returns:
             ToolResult with exported data
         """
         filters: dict[str, Any] = {"sorting": sorting}
-        if query:
-            filters["query"] = query
+        combined = combine_query(request_type, query)
+        if combined:
+            filters["query"] = combined
         if date_from:
             filters["date_from"] = date_from
         if date_to:

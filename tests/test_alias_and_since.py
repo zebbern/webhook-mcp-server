@@ -141,7 +141,7 @@ async def test_update_on_an_aliased_token_reports_the_alias_cache() -> None:
 def test_with_since_wraps_an_existing_query() -> None:
     assert with_since(None, 5) == "sorting:>5"
     assert with_since("method:POST OR method:PUT", 5) == "(method:POST OR method:PUT) AND sorting:>5"
-    assert SearchFilters(request_type="email", query="content:x", since=9).to_params()["query"] == "(type:email content:x) AND sorting:>9"
+    assert SearchFilters(request_type="email", query="content:x", since=9).to_params()["query"] == "(type:email AND (content:x)) AND sorting:>9"
 
 
 @pytest.mark.asyncio
