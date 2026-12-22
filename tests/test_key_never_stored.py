@@ -71,7 +71,8 @@ def test_one_time_links_stay_out_of_the_log() -> None:
 
     import server  # noqa: F401  (configures logging the way the running server does)
 
-    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+    # Not isEnabledFor: that also passes when nothing but the root level hides the lines.
+    assert logging.getLogger("httpx").level >= logging.WARNING
 
 
 def test_recorder_redacts_the_active_key(monkeypatch: pytest.MonkeyPatch) -> None:

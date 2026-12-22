@@ -296,9 +296,10 @@ create | update | delete | test | execute. create/update take type
 extract_jsonpath, conditions, rate_limit, log, set_variable, mock,
 ...) with parameters, order, and optionally name (label), queue/delay/
 condition (id of a conditions action) and queue_id (from
-manage_queues). update keeps whatever you leave out, also inside
-parameters (null removes one). test is no dry run: the given action
-and all saved ones really run on request_id, but nothing is saved.
+manage_queues). update keeps whatever you leave out, also top-level
+parameters unless type changes (null removes one). test is no dry run:
+the given action and the enabled saved ones really run on request_id,
+but nothing is saved.
 execute re-runs all saved actions on request_id. Actions also fire on
 incoming emails, so guard email-sending actions with a condition on
 $request.type$. Never point http/send_request at a webhook.site URL

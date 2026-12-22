@@ -18,14 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A tool call with an argument the tool does not have is refused, with the closest real name, instead of running without it: `delete_all_requests(request_type="email")` used to delete everything and report success. Arguments that clients add on their own (Cursor's `random_string`, n8n's `toolCallId` and friends) are still ignored
-- `delete_all_requests` refuses a blank filter, which used to delete everything, and reports a filter webhook.site cannot read (such as a date without a time), which used to delete nothing and report success
+- A tool call with an argument the tool does not have is refused, with the closest real name, instead of running without it: `delete_all_requests(request_type="email")` used to delete everything and report success. Arguments that clients add on their own are still ignored: Gemini CLI's `wait_for_previous`, Cursor's `random_string`, names starting with an underscore, and whatever n8n before 2.5 sends along with its `toolCallId`
+- `delete_all_requests` refuses a blank filter and the text `null`, which used to delete everything, and reports a filter webhook.site cannot read (such as a date without a time), which used to delete nothing and report success
 - `manage_custom_actions(action="update")` keeps the parameters you do not mention; changing only the `url` of an http action used to erase its method and headers. `null` removes a parameter, and an unknown `action_id` is a clear error
 - `manage_custom_actions(action="test")` is no longer described as a dry run: it really runs the given action and every enabled saved action (a saved `send_email` sent its email)
 - `respond_to_next_request` and `update_request` report a delivered reply as delivered again: webhook.site changed the Set Response status codes in late October (now `2` delivered, `1` nobody waiting), so every delivered reply was reported as a failure
 - `get_webhook_requests` returns the newest requests first; the API's own order is oldest first, so `limit=10` returned the ten oldest
-- `since` returns the oldest new requests first in `search_requests` too, so `next_since` no longer skips matches that did not fit on the page
-- `wait_for_email` and `wait_for_request` no longer time out on something that arrived: an event announced before the API could show it was dropped, and a newer event of another type hid the ones below it. There is always one last look before the timeout
+- `since` returns the oldest new requests first in `search_requests` too, so `next_since` no longer skips matches that did not fit on the page. On an empty inbox `next_since` is `0` instead of `null`, so nothing that arrives before the next call is missed
+- `wait_for_email` and `wait_for_request` no longer time out on something that arrived: an event announced before the API could show it was dropped, and a newer event of another type hid the ones below it. There is always one last look before the timeout, and a rate limit no longer ends a wait that is under way
 - `wait_for_email(return_existing=true)`, `wait_for_request` with a `request_type`, and `follow_email_link` find an email behind any number of newer events; they used to look at the newest 5 to 20 events of any kind
 - A wait that times out says when a matching event was already there before it began, and how to get it
 - `search_requests` with `request_type` and `query` returns only requests that match both; webhook.site reads the space between them as OR

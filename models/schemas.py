@@ -58,8 +58,10 @@ def combine_query(request_type: str | None, query: str | None) -> str | None:
     """One search query for an event type plus the caller's own query.
 
     webhook.site joins bare terms with OR ("type:web alpha" returned every web
-    request, seen live), so the two parts need an explicit AND.
+    request, seen live), so the two parts need an explicit AND. A blank query is no
+    query: the API answers "type:web AND ( )" with a 400.
     """
+    query = (query or "").strip()
     if request_type and query:
         return f"type:{request_type} AND ({query})"
     return f"type:{request_type}" if request_type else query or None

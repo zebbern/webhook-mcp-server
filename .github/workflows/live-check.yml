@@ -52,7 +52,7 @@ jobs:
           pytest -m live_auth -v --last-failed
 
       - name: Open an issue on failure, close it when the check passes again
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        if: ${{ !cancelled() && github.event_name == 'schedule' && env.WEBHOOK_SITE_API_KEY != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -67,5 +67,5 @@ jobs:
           elif [ -z "$issue" ]; then
             gh issue create --title "$TITLE" --body "First failing run: $RUN_URL
 
-          Either webhook.site changed or a tool broke. The log names the failed checks."
+          webhook.site changed, a tool broke, or the run could not start. The log names the failed step or checks."
           fi

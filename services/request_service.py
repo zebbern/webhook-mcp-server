@@ -74,9 +74,15 @@ TOKEN_SETTINGS_FOR_PUT = (
 
 
 def _next_since(data: dict[str, Any], since: int | None) -> int | None:
-    """Cursor for the next incremental call: the newest `sorting` seen, else the one passed in."""
+    """Cursor for the next incremental call: the newest `sorting` seen, else the one passed in.
+
+    With nothing there yet it is 0. Without a cursor the next call would list the newest
+    page, and whatever else had arrived by then would never be returned.
+    """
     values = [req.get("sorting") for req in data.get("data", []) if isinstance(req.get("sorting"), int)]
-    return max(values) if values else since
+    if values:
+        return max(values)
+    return 0 if since is None and not data.get("total") else since
 
 
 def _reply_delivered(answer: dict[str, Any]) -> bool | None:
@@ -557,8 +563,8 @@ class RequestService:
 
         A captured event is only passed over once it was read and is of another type.
         The socket announces events before the API can show them, so an announced
-        event that cannot be read yet is left to the polls, and the wait never ends
-        without one last poll.
+        event that cannot be read yet is left to the polls. The wait never ends without
+        one last poll, and with a second one when announcements were left unread.
         """
         # The type goes to the API: among the newest events of any kind, a few DNS
         # lookups (four events each) are enough to hide an email.
@@ -567,8 +573,9 @@ class RequestService:
         def matches(req: dict[str, Any]) -> bool:
             return not request_type or req.get("type") == request_type
 
-        async def newest() -> list[dict[str, Any]]:
-            data = await self._client.get(f"/token/{webhook_token}/requests", params=params)
+        async def newest(mid_wait: bool = False) -> list[dict[str, Any]]:
+            # Sleeping through a rate limit in the middle of a wait would leave the socket unread.
+            data = await self._client.get(f"/token/{webhook_token}/requests", params=params, wait_out_limit=not mid_wait)
             return [req for req in data.get("data", []) if matches(req)]
 
         try:
@@ -594,7 +601,7 @@ class RequestService:
                     # The server closed the socket mid-wait: poll at the fast cadence instead.
                     connected = False
                     interval = POLL_INTERVAL_SECONDS
-                pause = max(0.0, min(interval, deadline - time.monotonic()))
+                pause = max(0.0, min(last_poll + interval, deadline) - time.monotonic())
                 if connected:
                     event = await waiter.next(timeout=pause)
                     uuid = _event_uuid(event) if event else None
@@ -613,23 +620,28 @@ class RequestService:
 
                 last_poll = time.monotonic()
                 try:
-                    events = await newest()
+                    events = await newest(mid_wait=last_poll < deadline)
                     retries = 0
                 except WebhookApiError as exc:
-                    retries += 1
-                    if retries >= 3 or last_poll >= deadline:
+                    retries += exc.status_code != 429  # a rate limit passes, however long the wait
+                    if last_poll >= deadline or retries >= 3:
                         return ToolResult(
                             success=False,
-                            message=f"API error during polling (after {retries} tries): {exc}",
+                            message=f"API error during polling: {exc}",
                             data={"error": str(exc)},
                         )
-                    await asyncio.sleep(min(max(2**retries, exc.retry_after or 0), deadline - last_poll))
+                    # Put the next poll off instead of sleeping: the socket still announces events,
+                    # and a lookup by id answers while the list is rate limited (seen live).
+                    last_poll = time.monotonic() + (exc.retry_after or 2**retries)
                     continue
                 for req in events:
                     if req.get("uuid") not in seen and (req.get("sorting") or oldest) >= oldest:
                         return found(req, True, "poll")
                 if last_poll >= deadline:
-                    break
+                    if not waiter.unread or last_poll >= deadline + LATEST_RETRY_SECONDS:
+                        break
+                    # Announced in time but not read, and the list shows an event up to 1.3 s later.
+                    await asyncio.sleep(max(0.0, deadline + LATEST_RETRY_SECONDS - time.monotonic()))
         finally:
             await waiter.close()
 

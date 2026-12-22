@@ -180,7 +180,7 @@ async def test_the_first_page_is_the_newest_and_the_cursor_never_skips() -> None
     first = await _run("get_webhook_requests", {"webhook_token": TOKEN, "limit": 2})
     assert [req["uuid"] for req in first["requests"]] == ["r5", "r4"] and first["next_since"] == 5
 
-    # Five events arrived after cursor 0 and only two fit on a page: walk them all.
+    # Five events arrived after cursor 0, the one an empty inbox gives. Two fit on a page: walk them all.
     for tool, extra in (("get_webhook_requests", {}), ("search_requests", {}), ("search_requests", {"sorting": "newest"})):
         cursor, walked = 0, []
         for _ in range(3):
@@ -192,10 +192,12 @@ async def test_the_first_page_is_the_newest_and_the_cursor_never_skips() -> None
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_empty_page_keeps_the_cursor() -> None:
-    respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}/requests").mock(return_value=httpx.Response(200, json={"data": [], "is_last_page": True}))
+@pytest.mark.parametrize("since,total,cursor", [(42, 0, 42), (None, 0, 0), (None, 5, None)])
+async def test_the_cursor_of_an_empty_page(since: int | None, total: int, cursor: int | None) -> None:
+    """Kept as it was; 0 for an empty inbox; unknown on a page after the last one, which still says the total."""
+    empty = {"data": [], "total": total, "is_last_page": True}
+    respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}/requests").mock(return_value=httpx.Response(200, json=empty))
     async with WebhookHttpClient() as client:
-        result = await RequestService(client).get_all(TOKEN, 10, None, since=42)
-        untouched = await RequestService(client).get_all(TOKEN, 10, None)
-    assert result.data["next_since"] == 42
-    assert untouched.data["next_since"] is None
+        listed = await RequestService(client).get_all(TOKEN, 10, None, since=since)
+        found = await RequestService(client).search(TOKEN, SearchFilters(query="method:POST", since=since))
+    assert listed.data["next_since"] == cursor and found.data["next_since"] == cursor

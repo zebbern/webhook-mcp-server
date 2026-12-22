@@ -314,10 +314,12 @@ If you already have a token, `get_webhook_email` returns the same inbox.
 ```json
 // get_webhook_requests(webhook_token, since=<next_since from the previous call>)
 {
-  "requests": [ ... only what arrived after the cursor ... ],
+  "requests": [ ... only what arrived after the cursor, oldest first ... ],
   "next_since": 1788472548944304
 }
 ```
+
+Any listing gives the first cursor; it is `0` when the inbox is still empty. If you page through that listing, keep the one from page 1.
 
 ### SSRF Testing Payload
 

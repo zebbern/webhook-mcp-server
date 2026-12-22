@@ -45,6 +45,11 @@ class SocketWaiter:
         """False once the server closed the socket; callers then rely on polling."""
         return self._sio is not None and self._subscribed.is_set() and not self._dropped
 
+    @property
+    def unread(self) -> bool:
+        """Whether an event was announced that next() has not handed out."""
+        return self._queue.qsize() > int(self._dropped)  # the drop left a marker of its own
+
     def _on_disconnect(self, *args: Any) -> None:
         self._dropped = True
         self._queue.put_nowait(_DROPPED)  # wake a pending next() so callers can switch to polling
@@ -81,7 +86,8 @@ class SocketWaiter:
         if self._dropped:
             return None
         try:
-            item = await asyncio.wait_for(self._queue.get(), timeout)
+            # With no time left wait_for gives up even on an event that is already here.
+            item = await asyncio.wait_for(self._queue.get(), timeout) if self._queue.empty() else self._queue.get_nowait()
         except asyncio.TimeoutError:
             return None
         return None if item is _DROPPED else item

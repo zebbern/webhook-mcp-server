@@ -23,11 +23,12 @@ Everything here was observed against the live API on a Pro account (2026-09-03/0
 - Notes go to the singular path `PUT /token/{id}/request/{rid}`; the plural path in the docs answers 404. Notes are capped at 10000 characters.
 - Set Response (`PUT /token/{id}/request/{rid}/response`, base64 body) returns `{"status": 2}` when it reached a waiting caller and `1` when nobody was waiting: never held, already answered, or an unknown request id (2026-12-22). Until late October 2026 the same answers were `3` and `2`, and a request was only held while a socket listener was subscribed; now `listen > 0` is enough. `respond_to_next_request` does the whole flow.
 - The search language accepts exclusion (`-method:GET`), `_exists_:field`, `note:`, geo fields (`country_code:DE`), date ranges (`created_at:[now-1h TO now]`) and the `sorting` field: `sorting:>N` returns exactly the requests created after the one with `sorting` N. `date_from` / `date_to` take date expressions such as `now-7d`.
-- Bare terms are joined with OR: `type:web alpha` returns every web request (2026-12-22). Combine filters with an explicit `AND` and parentheses: `type:web AND (alpha)`.
-- Without a `sorting` parameter the list is oldest first. Every list call here sends it.
+- Bare terms are joined with OR: `type:web alpha` returns every web request (2026-12-22). Combine filters with an explicit `AND` and parentheses: `type:web AND (alpha)`. An empty group, `type:web AND ( )`, is a 400.
+- `sorting:>0` matches everything, so `0` is the cursor of an inbox that is still empty (2026-12-22).
+- Without a `sorting` parameter the list is oldest first. Every call here that reads events from the list sends it.
 - An unreadable query or date (`date_to=2020-01-01` lacks the time) is a 400 "Invalid query" on the list, but the bulk `DELETE /token/{id}/request` answers 200 `{"status": true}` and removes nothing. A blank `query=` on that DELETE removes everything. `delete_all_requests` therefore refuses blanks and asks the list endpoint first.
 - A capture takes 0.4 to 1.3 s to appear in the list, with or without a `type:` query, and can answer 404 by id for about as long (six captures, 2026-12-22). The socket announces it earlier, with nothing but its uuid. One empty answer right after a capture proves nothing; the wait tools keep looking.
-- With a key the list endpoint allows 120 calls per minute (`x-ratelimit-limit`).
+- With a key the list endpoint allows 120 calls per minute for the whole account (`x-ratelimit-limit`), then answers 429 with `Retry-After`. Reading one event by id, `/request/latest` and `GET /token/{id}` kept answering meanwhile (2026-12-22), so a waiting tool still delivers what the socket announces.
 - `request.sorting` (microsecond timestamp) is also a Custom Action variable.
 - Requests dropped by Don't Save, Rate Limit or a failed Basic Auth never appear in the API.
 - DNSHook lookups arrive with `type: dns` and the record type in `method`; every subdomain of `{id}.dnshook.site` is captured.
@@ -35,7 +36,7 @@ Everything here was observed against the live API on a Pro account (2026-09-03/0
 ## Email
 
 - The mail domain is `{id}@emailhook.site` (verified delivering); `{id}@email.webhook.site` still works.
-- Email objects carry `sender`, `checks` (spam, virus, spf, dkim, dmarc), `destinations`, `email_truncated`, `files` and a `text_content` derived from the HTML.
+- Email objects carry `sender`, `checks` (spam, virus, spf, dkim, dmarc), `destinations`, `email_truncated`, `files` and a `text_content` derived from the HTML: bold and italic leave no marks, table rows become lines, and links become `[label](url)` (2026-12-22).
 
 ## Custom Actions
 

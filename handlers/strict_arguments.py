@@ -16,10 +16,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from models.app_context import AppContext
 
-# Added by the client itself, not by whoever asked for the call, so there is nothing
-# to report back: Cursor fills in random_string for tools without parameters, and
-# n8n's AI Agent merges the other four into every MCP tool call.
-CLIENT_ADDED = frozenset({"random_string", "sessionId", "action", "chatInput", "toolCallId"})
+# Some clients add arguments of their own, which the caller cannot leave out: Cursor fills
+# in random_string for tools without parameters, and Gemini CLI offers the model
+# wait_for_previous on every tool and sends it along (still in 0.74, December 2026).
+# A leading underscore marks bookkeeping such as _meta; no tool here has such a name.
+CLIENT_ADDED = frozenset({"random_string", "wait_for_previous"})
+# n8n before 2.5 (January 2026) merges its whole workflow item into the arguments, next to
+# this id: sessionId, action and chatInput from a chat, anything at all from other triggers.
+N8N_CALL_ID = "toolCallId"
 
 
 class StrictArgumentsServer(MCPServer[AppContext]):
@@ -29,10 +33,21 @@ class StrictArgumentsServer(MCPServer[AppContext]):
         for tool in await self.list_tools():
             if tool.name == name:
                 accepted = list(tool.input_schema.get("properties", {}))
-                unknown = [key for key in arguments if key not in accepted and key not in CLIENT_ADDED]
+                unknown = _unknown(arguments, accepted)
                 if unknown:
                     raise ToolError(_refusal(name, unknown, accepted))
+                # The SDK reads the text null as "not given". For a filter that means: delete everything.
+                null = [key for key in accepted if str(arguments.get(key)).strip() == "null"]
+                if name == "delete_all_requests" and null:
+                    raise ToolError(f"{name} was not run: {null[0]} is the text null. Leave it out to delete everything.")
         return await super().call_tool(name, arguments, context)
+
+
+def _unknown(arguments: dict[str, Any], accepted: list[str]) -> list[str]:
+    """The arguments the caller got wrong: not the tool's, and not added by the client."""
+    if N8N_CALL_ID in arguments:
+        return []
+    return [key for key in arguments if key not in accepted and key not in CLIENT_ADDED and not key.startswith("_")]
 
 
 def _refusal(name: str, unknown: list[str], accepted: list[str]) -> str:

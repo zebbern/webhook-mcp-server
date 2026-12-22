@@ -8,6 +8,7 @@ that uuid, or leave it out of the list, for about a second.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import httpx
@@ -115,6 +116,18 @@ async def test_socket_waiter_subscribes_with_api_key_only_when_set() -> None:
     assert await without.start(timeout=1) is True
     assert FakeSocket.instances[-1].emitted[0][1]["auth"] == {"headers": {}}
     await without.close()
+
+
+@pytest.mark.asyncio
+async def test_socket_waiter_knows_what_was_announced_but_not_read() -> None:
+    waiter = SocketWaiter(TOKEN, None, factory=_factory())
+    await waiter.start(timeout=1)
+    assert not waiter.unread and await waiter.next(timeout=0) is None
+    FakeSocket.instances[-1].push({"uuid": "a"})
+    assert waiter.unread
+    assert await waiter.next(timeout=0) == {"uuid": "a"} and not waiter.unread
+    FakeSocket.instances[-1].handlers["disconnect"]("transport close")
+    assert not waiter.connected and not waiter.unread
 
 
 @pytest.mark.asyncio
@@ -276,6 +289,74 @@ async def test_the_wait_looks_once_more_before_giving_up(monkeypatch: pytest.Mon
         result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=1)
         await task
     assert result.success is True and result.data["email"]["uuid"] == "email2"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_event_announced_while_the_last_one_was_read_is_not_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services import request_service
+
+    monkeypatch.setattr(request_service, "SOCKET_POLL_INTERVAL_SECONDS", 30.0)
+    monkeypatch.setattr(request_service, "LATEST_RETRY_SECONDS", 0.5)
+    respx.get(f"{BASE}/requests").mock(side_effect=_inbox([_event("web", 1)]))  # too slow to show the email at all
+
+    async def slow_lookup(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.5)  # ends after the deadline
+        return httpx.Response(200, json=_event("web", 3))
+
+    respx.get(f"{BASE}/request/web3").mock(side_effect=slow_lookup)
+    respx.get(f"{BASE}/request/email4").mock(return_value=httpx.Response(200, json=_event("email", 4)))
+
+    async def deliver() -> None:
+        await asyncio.sleep(0.8)
+        _announce("web3")
+        await asyncio.sleep(0.1)
+        _announce("email4")
+
+    async with WebhookHttpClient() as client:
+        task = asyncio.create_task(deliver())
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=1)
+        await task
+    assert result.success is True and result.data["email"]["uuid"] == "email4" and result.data["source"] == "socket"
+
+
+def _rate_limited(retry_after: int) -> httpx.Response:
+    """The list once its 120 calls a minute are used up; an event by id still came then (live, 2026-12-22)."""
+    body = {"success": False, "error": {"message": "This request has been rate limited", "id": ""}}
+    return httpx.Response(429, headers={"retry-after": str(retry_after)}, json=body)
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("retry_after", [5, 38])  # waited out by the client, and too long for that
+async def test_a_rate_limited_list_does_not_hide_what_the_socket_announces(fast_waits: None, retry_after: int) -> None:
+    listing = respx.get(f"{BASE}/requests").mock(
+        side_effect=lambda _: _rate_limited(retry_after) if listing.call_count else httpx.Response(200, json={"data": [], "total": 0})
+    )
+    respx.get(f"{BASE}/request/email2").mock(return_value=httpx.Response(200, json=_event("email", 2)))
+
+    async def deliver() -> None:
+        await asyncio.sleep(0.5)  # the first poll was at 0.2 s
+        _announce("email2")
+
+    async with WebhookHttpClient() as client:
+        start = time.perf_counter()
+        task = asyncio.create_task(deliver())
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=3)
+        await task
+    assert result.success is True and result.data["email"]["uuid"] == "email2" and result.data["source"] == "socket"
+    assert time.perf_counter() - start < 2.0 and listing.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_rate_limit_does_not_end_the_wait(fast_waits: None) -> None:
+    page = {"data": [_event("email", 2)], "total": 1}
+    answers = [httpx.Response(200, json={"data": [], "total": 0}), *(_rate_limited(1) for _ in range(3)), httpx.Response(200, json=page)]
+    respx.get(f"{BASE}/requests").mock(side_effect=answers)
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client, socket_factory=_factory(fail_connect=True)).wait_for_email(TOKEN, timeout_seconds=10)
+    assert result.success is True and result.data["source"] == "poll"
 
 
 @pytest.mark.asyncio

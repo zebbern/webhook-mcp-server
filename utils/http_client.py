@@ -288,8 +288,8 @@ class WebhookHttpClient:
     def _accept(accept: str | None) -> dict[str, str] | None:
         return {"Accept": accept} if accept else None
 
-    async def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        """Send a request; on a short 429 wait as told and retry once.
+    async def _send(self, method: str, url: str, *, wait_out_limit: bool = True, **kwargs: Any) -> httpx.Response:
+        """Send a request; on a short 429 wait as told and retry once (unless told not to).
 
         Idempotent calls (GET, HEAD, PUT, DELETE) are also retried once when the
         connection drops before a response arrives ("Server disconnected without
@@ -304,7 +304,7 @@ class WebhookHttpClient:
             logger.warning("Transient %s on %s %s, retrying once", type(exc).__name__, method, url)
             await asyncio.sleep(0.5)
             response = await self.client.request(method, url, **kwargs)
-        if response.status_code == 429:
+        if response.status_code == 429 and wait_out_limit:
             wait = retry_after_seconds(response)
             if wait is not None and wait <= self.rate_limit_max_wait:
                 await asyncio.sleep(wait + 0.5)
@@ -317,6 +317,7 @@ class WebhookHttpClient:
         params: dict[str, Any] | None = None,
         *,
         accept: str | None = None,
+        wait_out_limit: bool = True,
     ) -> dict[str, Any]:
         """Perform GET request.
 
@@ -324,6 +325,7 @@ class WebhookHttpClient:
             path: API path (e.g., "/token/abc123")
             params: Query parameters
             accept: Override the Accept header for this call
+            wait_out_limit: Sleep through a short rate limit and try again, instead of raising
 
         Returns:
             Parsed JSON response
@@ -335,6 +337,7 @@ class WebhookHttpClient:
             response = await self._send(
                 "GET",
                 self._build_url(path),
+                wait_out_limit=wait_out_limit,
                 params=params,
                 headers=self._accept(accept),
             )

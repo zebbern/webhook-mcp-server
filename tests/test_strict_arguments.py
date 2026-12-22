@@ -14,7 +14,7 @@ import respx
 from mcp import Client
 
 import server
-from handlers.strict_arguments import CLIENT_ADDED
+from models.schemas import combine_query
 from utils.http_client import WEBHOOK_SITE_API
 
 TOKEN = "550e8400-e29b-41d4-a716-446655440000"
@@ -57,10 +57,26 @@ async def test_a_misspelled_filter_does_not_delete_everything() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_client_added_arguments_do_not_fail_the_call() -> None:
+@pytest.mark.parametrize(
+    "added",
+    [
+        pytest.param({"random_string": "x"}, id="cursor"),
+        pytest.param({"wait_for_previous": True}, id="gemini-cli"),
+        pytest.param({"_meta": {}, "__tool_use_purpose": "look"}, id="underscore"),
+        pytest.param({"sessionId": "s", "action": "sendMessage", "chatInput": "hi", "toolCallId": "c"}, id="n8n-chat"),
+        pytest.param({"headers": {}, "body": {"a": 1}, "executionMode": "production", "toolCallId": "c"}, id="n8n-webhook"),
+    ],
+)
+async def test_client_added_arguments_do_not_fail_the_call(added: dict) -> None:
     respx.post(f"{WEBHOOK_SITE_API}/token").mock(return_value=httpx.Response(200, json={"uuid": TOKEN}))
-    is_error, text = await _call("create_webhook", {key: "x" for key in CLIENT_ADDED})
+    is_error, text = await _call("create_webhook", added)
     assert not is_error and json.loads(text)["token"] == TOKEN
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_only_n8n_adds_is_a_mistake_from_anyone_else() -> None:
+    is_error, text = await _call("configure_webhook", {"webhook_token": TOKEN, "action": False})
+    assert is_error and "did you mean 'actions'?" in text
 
 
 # --- the filters of delete_all_requests and export_webhook_data ---------------
@@ -98,6 +114,22 @@ async def test_a_blank_filter_is_refused_instead_of_deleting_everything(name: st
     result = json.loads(text)
     assert result["success"] is False and f"{name} is blank" in result["message"]
     assert not bulk.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("name", ["query", "date_from", "date_to", "request_type"])
+async def test_the_text_null_is_refused_instead_of_deleting_everything(name: str) -> None:
+    """The SDK parses it as JSON, so the tool itself sees no filter."""
+    bulk = respx.delete(BULK_DELETE).mock(return_value=DELETED)
+    is_error, text = await _call("delete_all_requests", {"webhook_token": TOKEN, name: "null"})
+    assert is_error and f"{name} is the text null" in text
+    assert not bulk.called
+
+
+def test_a_blank_query_leaves_only_the_type() -> None:
+    # Live: "type:web AND ( )" is a 400 "Invalid query".
+    assert combine_query("web", " ") == "type:web" and combine_query(None, " ") is None
 
 
 @pytest.mark.asyncio
