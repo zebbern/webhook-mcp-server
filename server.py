@@ -11,6 +11,7 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -33,6 +34,10 @@ from utils.safe_url import ALLOW_HOSTS_ENV, HostAllowList
 from utils.validation import resolve_default_expiry
 
 DEFAULT_EXPIRY_ENV = "WEBHOOK_SITE_DEFAULT_EXPIRY"
+
+# httpx logs every URL at INFO, and MCP clients keep a server's stderr in log files:
+# password-reset and magic links do not belong there.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 @asynccontextmanager

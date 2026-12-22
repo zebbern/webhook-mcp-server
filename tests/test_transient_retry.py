@@ -40,6 +40,22 @@ async def test_get_gives_up_after_the_second_drop() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_downloads_retry_once_after_a_dropped_connection_too() -> None:
+    route = respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}/requests/export")
+    route.side_effect = [httpx.ReadError("dropped"), httpx.Response(200, text="uuid\n1\n")]
+    async with WebhookHttpClient() as client:
+        body = await client.get_raw(f"/token/{TOKEN}/requests/export", accept="text/csv")
+    assert body.text == "uuid\n1\n" and route.call_count == 2
+
+    route.side_effect = httpx.Response(404, json={})
+    async with WebhookHttpClient() as client:
+        with pytest.raises(WebhookApiError):
+            await client.get_raw(f"/token/{TOKEN}/requests/export", accept="text/csv")
+    assert route.call_count == 3  # an answer, even a bad one, is not retried
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_post_is_never_replayed() -> None:
     route = respx.post(f"{WEBHOOK_SITE_API}/token")
     route.side_effect = [httpx.RemoteProtocolError("dropped"), httpx.Response(201, json={"uuid": TOKEN})]

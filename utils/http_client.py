@@ -38,6 +38,8 @@ KEEPALIVE_EXPIRY_SECONDS = 4.0
 # ones surface as an error that names the wait, so a tool call never hangs.
 RATE_LIMIT_MAX_WAIT_ENV = "WEBHOOK_MCP_RATE_LIMIT_MAX_WAIT"
 RATE_LIMIT_MAX_WAIT_DEFAULT = 15.0
+# The connection closed before an answer arrived.
+DROPPED_CONNECTION = (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError)
 
 
 class WebhookApiError(Exception):
@@ -196,21 +198,34 @@ class WebhookHttpClient:
         if self.api_key:
             headers["Api-Key"] = self.api_key
 
-        hooks: dict[str, list[Any]] = {}
-        if recorder.active() is not None:
-            hooks["response"] = [self._record_response]
+        recording = [self._record_response] if recorder.active() is not None else []
         # webhook.site drops idle keep-alive connections after a few seconds
         # ("Server disconnected without sending a response" when a pooled
         # connection is reused after a 5 s pause, seen live). Expire ours first.
         limits = httpx.Limits(keepalive_expiry=KEEPALIVE_EXPIRY_SECONDS)
-        self._client = httpx.AsyncClient(timeout=self.timeout, headers=headers, event_hooks=hooks, limits=limits)
+        self._client = httpx.AsyncClient(
+            timeout=self.timeout,
+            headers=headers,
+            event_hooks={"request": [self._keep_key_home], "response": recording},
+            limits=limits,
+        )
         # Requests to a token's capture URL are stored by webhook.site, headers
         # included, so they must never carry the Api-Key header (it ended up in
         # the request history and in the recordings once). Separate client, no key.
         self._capture_client = httpx.AsyncClient(
-            timeout=self.timeout, headers=DEFAULT_HEADERS.copy(), event_hooks=hooks, limits=limits
+            timeout=self.timeout, headers=DEFAULT_HEADERS.copy(), event_hooks={"response": recording}, limits=limits
         )
         return self
+
+    async def _keep_key_home(self, request: httpx.Request) -> None:
+        """Drop the key from a request that leaves the API's origin.
+
+        httpx runs this for every redirect hop and itself only strips Authorization
+        there. Attachment downloads redirect to Amazon S3, which was sent the key.
+        """
+        home = httpx.URL(self.base_url)
+        if (request.url.scheme, request.url.host, request.url.port) != (home.scheme, home.host, home.port):
+            request.headers.pop("Api-Key", None)
 
     @staticmethod
     async def _record_response(response: httpx.Response) -> None:
@@ -283,7 +298,7 @@ class WebhookHttpClient:
         """
         try:
             response = await self.client.request(method, url, **kwargs)
-        except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError) as exc:
+        except DROPPED_CONNECTION as exc:
             if method.upper() not in ("GET", "HEAD", "PUT", "DELETE"):
                 raise
             logger.warning("Transient %s on %s %s, retrying once", type(exc).__name__, method, url)
@@ -343,10 +358,14 @@ class WebhookHttpClient:
         try:
             return await self._get_raw_once(path, params, accept, follow_redirects, max_bytes)
         except WebhookApiError as exc:
+            # Same second chance as _send: a short rate limit or a dropped connection.
             if exc.status_code == 429 and exc.retry_after is not None and exc.retry_after <= self.rate_limit_max_wait:
                 await asyncio.sleep(exc.retry_after + 0.5)
-                return await self._get_raw_once(path, params, accept, follow_redirects, max_bytes)
-            raise
+            elif isinstance(exc.__cause__, DROPPED_CONNECTION):
+                await asyncio.sleep(0.5)
+            else:
+                raise
+        return await self._get_raw_once(path, params, accept, follow_redirects, max_bytes)
 
     async def _get_raw_once(
         self,

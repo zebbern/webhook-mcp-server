@@ -38,6 +38,42 @@ async def test_capture_url_requests_carry_no_api_key_but_api_calls_do() -> None:
     assert multi.success is True
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_key_does_not_follow_a_redirect_to_another_host() -> None:
+    # Seen live: an attachment download answers 302 to webhook.site's S3 bucket.
+    path = f"/token/{TOKEN}/request/r1/download/f1"
+    api = respx.get(f"{WEBHOOK_SITE_API}{path}").mock(
+        return_value=httpx.Response(302, headers={"location": "https://webhook-email.s3.eu-west-1.amazonaws.com/f1"})
+    )
+    storage = respx.get("https://webhook-email.s3.eu-west-1.amazonaws.com/f1").mock(return_value=httpx.Response(200, content=b"x"))
+    async with WebhookHttpClient(api_key=KEY) as client:
+        body = await client.get_raw(path, follow_redirects=True)
+    assert body.content == b"x"
+    assert api.calls[0].request.headers["Api-Key"] == KEY
+    assert "api-key" not in storage.calls[0].request.headers and KEY not in str(storage.calls[0].request.headers.raw)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_key_stays_on_redirects_within_the_api_but_not_over_plain_http() -> None:
+    respx.get(f"{WEBHOOK_SITE_API}/a").mock(return_value=httpx.Response(302, headers={"location": "/b"}))
+    same = respx.get(f"{WEBHOOK_SITE_API}/b").mock(return_value=httpx.Response(302, headers={"location": "http://webhook.site/c"}))
+    plain = respx.get("http://webhook.site/c").mock(return_value=httpx.Response(200, content=b"x"))
+    async with WebhookHttpClient(api_key=KEY) as client:
+        await client.get_raw("/a", follow_redirects=True)
+    assert same.calls[0].request.headers["Api-Key"] == KEY
+    assert "api-key" not in plain.calls[0].request.headers
+
+
+def test_one_time_links_stay_out_of_the_log() -> None:
+    import logging
+
+    import server  # noqa: F401  (configures logging the way the running server does)
+
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+
+
 def test_recorder_redacts_the_active_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WEBHOOK_SITE_API_KEY", KEY)
     payload = {"headers": {"api-key": [KEY]}, "text": f"Api-Key: {KEY} and more", "nested": [KEY]}

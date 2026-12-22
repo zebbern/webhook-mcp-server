@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `wait_for_email(return_existing=true)`, `wait_for_request` with a `request_type`, and `follow_email_link` find an email behind any number of newer events; they used to look at the newest 5 to 20 events of any kind
 - A wait that times out says when a matching event was already there before it began, and how to get it
 - `search_requests` with `request_type` and `query` returns only requests that match both; webhook.site reads the space between them as OR
+- Downloads and CSV exports get the same single retry after a dropped connection as other reads
+
+### Security
+
+- A small hostile email could freeze the server: 4.5 KB of unclosed `<a` tags took 20 seconds to parse, more took minutes. Every pattern that runs on a body is now linear, and an oversized numeric entity no longer makes an email unreadable
+- `download_request_file` sent your API key to Amazon S3, where webhook.site redirects attachment downloads. The key now stays with webhook.site
+- Password-reset and magic links opened by `follow_email_link` no longer end up in the MCP client's log files
 
 ## [3.0.0] - 2026-09-03
 

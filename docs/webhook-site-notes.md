@@ -64,6 +64,7 @@ Everything here was observed against the live API (2026-09-03/04) on a Pro accou
 - webhook.site drops idle keep-alive connections after a few seconds; reusing one fails with "Server disconnected without sending a response". The client expires idle connections after 4 s and retries idempotent calls (GET, HEAD, PUT, DELETE) once. POST is never replayed.
 - The real-time socket at `ws.webhook.site` accepts Engine.IO 3 and 4; channel `private-token.{id}`, event `request.created` (emails and DNS included). The waiting tools fall back to polling when it drops.
 - Requests to a capture URL are stored with their headers, so the server never sends the `Api-Key` header there.
+- An attachment download answers 302 to a signed URL on Amazon S3 (`webhook-email.s3.dualstack.eu-west-1.amazonaws.com`, 2026-12-22). httpx keeps custom headers on such a redirect, so the client drops `Api-Key` whenever a request leaves webhook.site.
 
 ## Only in the web app (no API)
 
