@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `delete_all_requests` refuses a blank filter, which used to delete everything, and reports a filter webhook.site cannot read (such as a date without a time), which used to delete nothing and report success
 - `manage_custom_actions(action="update")` keeps the parameters you do not mention; changing only the `url` of an http action used to erase its method and headers. `null` removes a parameter, and an unknown `action_id` is a clear error
 - `manage_custom_actions(action="test")` is no longer described as a dry run: it really runs the given action and every enabled saved action (a saved `send_email` sent its email)
+- `respond_to_next_request` and `update_request` report a delivered reply as delivered again: webhook.site changed the Set Response status codes in late October (now `2` delivered, `1` nobody waiting), so every delivered reply was reported as a failure
 - `search_requests` with `request_type` and `query` returns only requests that match both; webhook.site reads the space between them as OR
 
 ## [3.0.0] - 2026-09-03

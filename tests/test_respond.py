@@ -1,8 +1,9 @@
-"""respond_to_next_request: the whcli forward mechanism, verified live on 2026-09-03.
+"""respond_to_next_request: the whcli forward mechanism, verified live.
 
 Facts encoded here: POST /token ignores `listen` (only PUT sets it); a held
 request is answered with PUT /request/{id}/response, which returns
-{"status": 3} when delivered and {"status": 2} when nothing was waiting.
+{"status": 2} when delivered and {"status": 1} when nobody was waiting
+(2026-12-22; until late October 2026 these were 3 and 2).
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ async def test_answers_the_held_request_and_restores_listen() -> None:
     respx.get(BASE).mock(return_value=httpx.Response(200, json=TOKEN_OBJECT))
     token_put = respx.put(BASE).mock(return_value=httpx.Response(200, json={**TOKEN_OBJECT, "listen": 10}))
     respx.get(f"{BASE}/requests").mock(return_value=httpx.Response(200, json={"data": [_web("old")]}))
-    answer = respx.put(f"{BASE}/request/new/response").mock(return_value=httpx.Response(200, json={"status": 3}))
+    answer = respx.put(f"{BASE}/request/new/response").mock(return_value=httpx.Response(200, json={"status": 2}))
     respx.get(f"{BASE}/request/new").mock(return_value=httpx.Response(200, json=_web("new")))
 
     async def deliver() -> None:
@@ -63,7 +64,7 @@ async def test_reports_when_the_request_was_no_longer_waiting() -> None:
     respx.get(BASE).mock(return_value=httpx.Response(200, json={**TOKEN_OBJECT, "listen": 10}))
     respx.put(BASE).mock(return_value=httpx.Response(200, json=TOKEN_OBJECT))
     respx.get(f"{BASE}/requests").mock(return_value=httpx.Response(200, json={"data": []}))
-    respx.put(f"{BASE}/request/late/response").mock(return_value=httpx.Response(200, json={"status": 2}))
+    respx.put(f"{BASE}/request/late/response").mock(return_value=httpx.Response(200, json={"status": 1}))
     respx.get(f"{BASE}/request/late").mock(return_value=httpx.Response(200, json=_web("late")))
 
     async def deliver() -> None:
@@ -75,8 +76,19 @@ async def test_reports_when_the_request_was_no_longer_waiting() -> None:
         task = asyncio.create_task(deliver())
         result = await service.respond_to_next_request(TOKEN, timeout_seconds=5)
         await task
-    assert result.success is False and result.data["set_response_status"] == 2
-    assert "no longer waiting" in result.message
+    assert result.success is False and result.data["set_response_status"] == 1
+    # 10 seconds is the maximum, so "use a longer listen_seconds" would be useless advice here.
+    assert "no longer waiting" in result.message and "longer listen_seconds" not in result.message
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("status,delivered", [(3, True), (2, True), (1, False), (7, None), (None, None)])
+async def test_update_request_reads_the_set_response_status(status: int | None, delivered: bool | None) -> None:
+    respx.put(f"{BASE}/request/r1/response").mock(return_value=httpx.Response(200, json={"status": status}))
+    async with WebhookHttpClient(api_key="k") as client:
+        result = await RequestService(client).update_request(TOKEN, "r1", response_content="ok")
+    assert result.data["response_delivered"] is delivered and result.data["response_api_status"] == status
 
 
 @pytest.mark.asyncio
@@ -87,7 +99,7 @@ async def test_falls_back_to_fast_polling_without_a_socket() -> None:
     respx.get(f"{BASE}/requests").mock(
         side_effect=[httpx.Response(200, json={"data": []}), httpx.Response(200, json={"data": [_web("polled")]})]
     )
-    respx.put(f"{BASE}/request/polled/response").mock(return_value=httpx.Response(200, json={"status": 3}))
+    respx.put(f"{BASE}/request/polled/response").mock(return_value=httpx.Response(200, json={"status": 2}))
     respx.get(f"{BASE}/request/polled").mock(return_value=httpx.Response(200, json=_web("polled")))
     async with WebhookHttpClient() as client:
         result = await RequestService(client, socket_factory=_factory(fail_connect=True)).respond_to_next_request(

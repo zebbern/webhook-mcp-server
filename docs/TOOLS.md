@@ -554,9 +554,9 @@ features. Lists problems in plain words.
 Attach a note to a captured request, or set its dynamic response.
 
 response_* call the Set Response API; it only reaches the caller while
-the request is still held (token listen > 0 with a socket listener; see
-respond_to_next_request, which does the whole thing). For canned replies
-use configure_webhook or a modify_response custom action instead.
+the request is still held (token listen > 0; respond_to_next_request
+does the whole thing). For canned replies use configure_webhook or a
+modify_response custom action instead.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |

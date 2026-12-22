@@ -20,7 +20,7 @@ Everything here was observed against the live API (2026-09-03/04) on a Pro accou
 - The list endpoint pages at most 100 items and reports `is_last_page`; `export_webhook_data` pages through it. The account-level CSV export is limited to 3 calls per minute and answers 429 with `Retry-After`.
 - `/request/latest` can 404 for one or two seconds after a capture; `get_request` retries once.
 - Notes go to the singular path `PUT /token/{id}/request/{rid}`; the plural path in the docs answers 404. Notes are capped at 10000 characters.
-- Set Response (`PUT /token/{id}/request/{rid}/response`, base64 body) returns `{"status": 3}` when it reached a waiting caller and `2` when nothing was waiting. A request is only held while `listen > 0` and a socket listener is subscribed, which is what `respond_to_next_request` does end to end.
+- Set Response (`PUT /token/{id}/request/{rid}/response`, base64 body) returns `{"status": 2}` when it reached a waiting caller and `1` when nobody was waiting: never held, already answered, or an unknown request id (2026-12-22). Until late October 2026 the same answers were `3` and `2`, and a request was only held while a socket listener was subscribed; now `listen > 0` is enough. `respond_to_next_request` does the whole flow.
 - The search language accepts exclusion (`-method:GET`), `_exists_:field`, `note:`, geo fields (`country_code:DE`), date ranges (`created_at:[now-1h TO now]`) and the `sorting` field: `sorting:>N` returns exactly the requests created after the one with `sorting` N. `date_from` / `date_to` take date expressions such as `now-7d`.
 - `request.sorting` (microsecond timestamp) is also a Custom Action variable.
 - Requests dropped by Don't Save, Rate Limit or a failed Basic Auth never appear in the API.

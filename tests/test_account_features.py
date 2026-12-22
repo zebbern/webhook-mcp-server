@@ -209,7 +209,7 @@ async def test_update_request_uses_singular_paths_with_documented_fallback() -> 
     assert singular.called and plural.called
     assert result.success is True
     assert result.data["note_path"].endswith("/requests/r1")
-    assert result.data["response_api_status"] == 2
+    assert result.data["response_api_status"] == 2 and result.data["response_delivered"] is True
     sent = json.loads(response.calls[0].request.content)
     assert base64.b64decode(sent["content"]) == b"ok"
     assert sent["status"] == 201 and sent["headers"] == {"X": "1"}

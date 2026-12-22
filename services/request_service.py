@@ -62,6 +62,10 @@ RAW_BODY_MAX_BYTES = 262144
 EXPORT_MAX_ITEMS = 10000
 LATEST_RETRY_SECONDS = 1.5
 MAX_LISTEN_SECONDS = 10  # the API's cap on how long a request is held for Set Response
+# What Set Response answers in "status". Until late October 2026 it was 3 for delivered and
+# 2 for nobody waiting; since then it is 2 and 1 (both seen live). 2 is read the current way.
+REPLY_DELIVERED = (2, 3)
+REPLY_NOBODY_WAITING = 1
 # Token settings a PUT resets when omitted (same list WebhookService merges).
 TOKEN_SETTINGS_FOR_PUT = (
     "default_status", "default_content", "default_content_type", "timeout", "cors", "alias",
@@ -73,6 +77,14 @@ def _next_since(data: dict[str, Any], since: int | None) -> int | None:
     """Cursor for the next incremental call: the newest `sorting` seen, else the one passed in."""
     values = [req.get("sorting") for req in data.get("data", []) if isinstance(req.get("sorting"), int)]
     return max(values) if values else since
+
+
+def _reply_delivered(answer: dict[str, Any]) -> bool | None:
+    """Whether a Set Response call reached a waiting caller; None for a status we do not know."""
+    status = answer.get("status")
+    if status in REPLY_DELIVERED:
+        return True
+    return False if status == REPLY_NOBODY_WAITING else None
 
 
 def _pagination(data: dict[str, Any], returned: int) -> dict[str, Any]:
@@ -298,16 +310,15 @@ class RequestService:
                 f"/token/{webhook_token}/request/{request_id}/response",
                 json_data=payload,
             )
-            # The API answers {"status": 3} when the reply reached a waiting caller and
-            # {"status": 2} when nothing was waiting (verified live).
+            delivered = _reply_delivered(result)
             outcome["response_api_status"] = result.get("status")
-            outcome["response_delivered"] = result.get("status") == 3
-            outcome["response_note"] = (
-                "Delivered to the waiting caller."
-                if result.get("status") == 3
-                else "Nothing was waiting: a request is only held while the token has listen > 0 and a socket "
-                "listener is subscribed. Use respond_to_next_request for that flow."
-            )
+            outcome["response_delivered"] = delivered
+            outcome["response_note"] = {
+                True: "Delivered to the waiting caller.",
+                False: "Nobody was waiting: a request is only held while the token has listen > 0, and only for "
+                "that many seconds. Use respond_to_next_request for that flow.",
+                None: "webhook.site answered with an unknown status; check what the caller received.",
+            }[delivered]
 
         failed = "note_error" in outcome
         return ToolResult(
@@ -803,10 +814,8 @@ class RequestService:
         """Hold the next request and answer it with a chosen response, the way whcli forward does.
 
         Verified live: the API holds an incoming request for the token's `listen`
-        seconds while a socket listener is subscribed, and PUT
-        /request/{id}/response delivers the reply to the waiting caller
-        (Set Response answers {"status": 3} when delivered, 2 when nothing was
-        waiting). `listen` is only honoured through PUT, never on POST.
+        seconds, and PUT /request/{id}/response delivers the reply to the waiting
+        caller. `listen` is only honoured through PUT, never on POST.
         """
         validate_positive_int(timeout_seconds, "timeout_seconds", min_val=MIN_TIMEOUT_SECONDS, max_val=MAX_TIMEOUT_SECONDS)
         validate_positive_int(listen_seconds, "listen_seconds", min_val=1, max_val=MAX_LISTEN_SECONDS)
@@ -857,18 +866,22 @@ class RequestService:
                         continue
                 seen.add(request_id)
                 answer = await self._client.put(f"/token/{webhook_token}/request/{request_id}/response", json_data=payload)
-                delivered = answer.get("status") == 3
+                delivered = _reply_delivered(answer)
                 try:
                     req = await self._get_with_latest_retry(f"/token/{webhook_token}/request/{request_id}", retry=True)
                 except WebhookApiError:
                     req = {"uuid": request_id}
+                if delivered:
+                    message = f"Answered the request with {status}"
+                elif delivered is None:
+                    message = "webhook.site answered the reply with an unknown status; check what the caller received"
+                else:
+                    message = "The request arrived but its caller was no longer waiting when the reply was set"
+                    if listen_seconds < MAX_LISTEN_SECONDS:
+                        message += f"; use a longer listen_seconds (max {MAX_LISTEN_SECONDS})"
                 return ToolResult(
-                    success=delivered,
-                    message=(
-                        f"Answered the request with {status}"
-                        if delivered
-                        else "The request arrived but was no longer waiting when the response was set; use a longer listen_seconds"
-                    ),
+                    success=bool(delivered),
+                    message=message,
                     data={
                         "request": self._format_request(req),
                         "answered": delivered,

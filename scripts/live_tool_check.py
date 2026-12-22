@@ -180,7 +180,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             noted = await c.call("update_request", webhook_token=token_a, request_id=file_req["uuid"], note="checked by live_tool_check")
             c.expect(noted.get("note") == "checked by live_tool_check", "update_request stored the note", noted.get("note_path", ""))
 
-            # dynamic response: token listens 5s, we answer the pending request
+            # dynamic response: token listens 5s, we answer the pending request (no socket listener attached)
             await c.call("configure_webhook", webhook_token=token_a, listen=5)
 
             async def slow_post() -> httpx.Response:
@@ -192,7 +192,9 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             newest = await c.call("get_request", webhook_token=token_a)
             answered = await c.call("update_request", webhook_token=token_a, request_id=newest["request"]["uuid"], response_content="answered dynamically", response_status=299)
             response = await pending
-            c.expect(answered.get("response_api_status") is not None, "update_request set-response accepted by the API", f"api_status={answered.get('response_api_status')}; caller (no CLI attached) got {response.status_code}")
+            c.expect(answered.get("response_delivered") is True and response.status_code == 299 and response.text == "answered dynamically", "update_request answered the held request", f"api_status={answered.get('response_api_status')}; caller got {response.status_code} {response.text[:30]!r}")
+            too_late = await c.call("update_request", webhook_token=token_a, request_id=newest["request"]["uuid"], response_content="too late")
+            c.expect(too_late.get("response_delivered") is False, "update_request says when nobody is waiting any more", f"api_status={too_late.get('response_api_status')}")
             await c.call("configure_webhook", webhook_token=token_a, listen=0)
 
             # --- custom actions + email flow ----------------------------------
