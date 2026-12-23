@@ -30,9 +30,11 @@ REDACTED_API_KEY = "00000000-0000-4000-8000-0000000000ee"
 # The tool call this task is running. The SDK runs every call in its own task.
 _current_call: ContextVar[int] = ContextVar("recorded_tool_call", default=0)
 _IPV4 = re.compile(r"\b(?!127\.|10\.|192\.168\.|0\.0\.0\.0)(?:\d{1,3}\.){3}\d{1,3}\b")
-# Eight groups, or fewer around a "::". A time of day or a MAC address is neither.
+# Eight groups, or fewer around or before a "::". A time of day or a MAC address is neither.
 _IPV6 = re.compile(
-    r"(?<![\w:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6})(?![\w:])",
+    r"(?:(?<![\w:.])|(?<=\bIPv6:))"
+    r"(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6}|(?:[0-9a-f]{1,4}:){2,7}:)"
+    r"(?![\w:])",
     re.IGNORECASE,
 )
 
@@ -54,7 +56,8 @@ def _fake_ip(match: re.Match[str]) -> str:
 
 
 def _fake_ipv6(match: re.Match[str]) -> str:
-    return "2001:db8:1111:1111:1111:1111:1111:1111"[: len(match.group(0))]  # 2001:db8 is for documentation
+    length = len(match.group(0))
+    return (("2001:0db8" if length == 39 else "2001:db8") + ":1111" * 6)[:length]  # 2001:db8 is for documentation
 
 
 # Where the recording was made, and whose account it was. Everyone on the team becomes the
@@ -103,7 +106,10 @@ def sanitize(value: Any) -> Any:
         for key, item in value.items():
             if key == "name" and isinstance(item, str) and (is_user or "email" in value):
                 out[key] = "Recorded User"
-            elif key in _STAND_INS and not isinstance(item, (dict, list)):
+            elif key == "email" and is_user and isinstance(item, str) and "@" in item:
+                out[key] = re.sub(".+", _fake_email, item)  # the whole of it: _EMAIL stops at an umlaut
+            elif key in _STAND_INS and not isinstance(item, (dict, list)) and (key != "region" or "country" in value):
+                # The region of an S3 action is a setting, not a place.
                 out[key] = _STAND_INS[key] if item or key == "two_factor_enabled" else item
             elif key == "id" and (is_user or is_team):
                 out[key] = _STAND_INS["user_id" if is_user else "team_id"]
@@ -153,17 +159,24 @@ def drop_other_objects(exchanges: list[dict[str, Any]], calls: list[dict[str, An
     def ours(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [row for row in rows if str(row.get("uuid") or row.get("token") or row.get("id")) in created]
 
+    urls: dict[int, int] = {}  # how many of the account's URLs are left per call
     for exchange in exchanges:
-        if exchange.get("method") != "GET" or exchange["url"].removeprefix("https://webhook.site") not in _ACCOUNT_LISTS:
+        path = exchange["url"].removeprefix("https://webhook.site") if exchange.get("method") == "GET" else None
+        page = exchange.get("response")
+        if path not in _ACCOUNT_LISTS or not isinstance(page, dict) or "data" not in page:
             continue
-        page = exchange["response"]
-        if isinstance(page, dict) and page.get("data"):
-            kept = ours(page["data"])
-            if page.get("total") is not None:
-                page["total"] -= len(page["data"]) - len(kept)
-            page["data"] = kept
+        kept = ours(page["data"])
+        if page.get("total") is not None:
+            page["total"] -= len(page["data"]) - len(kept)
+        if page.get("last_page") == 1:
+            page.update({"from": 1 if kept else None, "to": len(kept) or None})
+        page["data"] = kept
+        if path == "/token":
+            urls[exchange["seq"]] = urls.get(exchange["seq"], 0) + len(kept)
     for call in calls:
         result = call["result"]
+        if "tokens_seen" in result.get("account", {}):
+            result["account"]["tokens_seen"] = urls.get(call["seq"], 0)
         for key in _ACCOUNT_LISTS.values():
             if result.get(key) and "pagination" in result:
                 kept = ours(result[key])
@@ -224,7 +237,7 @@ class Recorder:
 
 
 # Response headers that change behaviour and therefore must survive a replay.
-REPLAYED_HEADERS = ("location", "retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset")
+REPLAYED_HEADERS = ("date", "location", "retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset")
 
 
 _recorder: Recorder | None = None

@@ -58,6 +58,9 @@ def test_a_recording_does_not_say_where_or_on_whose_account_it_was_made() -> Non
         {"id": 2002, "subscribed": True, "inactive_at": stand_in, "owner_user_id": 1001},
     ]
     assert sanitize("https://webhook.site/users/5") == "https://webhook.site/users/1001"
+    assert sanitize({"user_type_id": 100, "email": "jörg@bücher.example"})["email"] == "user@examplexxx.com"
+    # A setting, not a place.
+    assert sanitize({"type": "s3", "parameters": {"region": "eu-west-1"}})["parameters"] == {"region": "eu-west-1"}
     # What the run made on the account keeps its own id, name and dates. 0 means nobody.
     variable = {"id": 5, "name": "example", "created_at": date, "user_id": 0}
     assert sanitize(variable) == variable
@@ -67,14 +70,21 @@ def test_public_addresses_are_replaced_at_their_length() -> None:
     text = "from 198.51.100.7 and [2a02:26f0:1180::17], then 2a02:26f0:1180:21:0:0:5435:1234 at 18:41:49"
     assert sanitize(text) == "from 203.0.113.10 and [2001:db8:1111:1111], then 2001:db8:1111:1111:1111:1111:11 at 18:41:49"
     assert sanitize("10.0.0.7 aa:bb:cc:dd:ee:ff std::map ::1") == "10.0.0.7 aa:bb:cc:dd:ee:ff std::map ::1"
+    # The way mail servers write one, a network, and one with every zero spelled out.
+    assert sanitize("[IPv6:2a02:26f0:1180::17]") == "[IPv6:2001:db8:1111:1111]"
+    assert sanitize("2a02:26f0::/32") == "2001:db8:11/32"
+    assert sanitize("2a02:26f0:1180:0021:0000:0000:5435:1234") == "2001:0db8:1111:1111:1111:1111:1111:1111"
 
 
 def test_a_recorded_csv_export_hides_the_same_columns() -> None:
-    exports = [e["response"] for e in _recorded()[0] if e.get("url", "").endswith("/requests/export") and e["status"] == 200]
-    real = exports[0].replace(',Country,ZZ,Region,City,64496,"Example Network",', ',Freedonia,FD,North,Springfield,3320,"The ""Big"", Telecom",')
-    real = real.replace(",2002,", ",77,")
-    assert real.count("Springfield") > 5
-    assert sanitize(real) == exports[0]
+    columns = "uuid,type,team_id,ip,country,country_code,region,city,as_number,as_name,hostname,content"
+    recorded = next(e["response"] for e in _recorded()[0] if e.get("url", "").endswith("/requests/export") and e["status"] == 200)
+    assert set(columns.split(",")) <= set(recorded.split("\n", 1)[0].split(","))
+    # webhook.site quotes a field with a space, a quote or a line break in it. A DNS lookup has no place.
+    rows = 'r1,web,77,198.51.100.7,Freedonia,FD,"New North",Springfield,3320,"The ""Big"", Telecom",webhook.site,"a, b\nc"\nr2,dns,77,,,,,,,,,'
+    assert sanitize(f"{columns}\n{rows}") == (
+        f'{columns}\nr1,web,2002,203.0.113.10,Country,ZZ,"Region",City,64496,"Example Network",webhook.site,"a, b\nc"\nr2,dns,2002,,,,,,,,,'
+    )
 
 
 def test_the_recordings_hold_nothing_but_stand_ins() -> None:
@@ -102,10 +112,22 @@ def test_objects_the_run_did_not_create_are_left_out() -> None:
 def test_every_account_list_keeps_only_what_the_run_created(name: str) -> None:
     url, key = f"https://webhook.site/{name}", name.removeprefix("global-")
     other, mine = {"id": 1, "name": "other"}, {"id": 2, "name": "mine"}
-    page = {"data": [other, mine], "total": 2}
+    page = {"data": [other, mine], "total": 2, "from": 1, "to": 2, "last_page": 1}
     result = {"message": "", key: copy.deepcopy(page["data"]), "pagination": {"total": 2, "returned": 2}}
 
     drop_other_objects([{"method": "POST", "url": url, "response": mine}, {"method": "GET", "url": url, "response": page}], [{"result": result}])
 
-    assert page == {"data": [mine], "total": 1}
+    assert page == {"data": [mine], "total": 1, "from": 1, "to": 1, "last_page": 1}
     assert result[key] == [mine] and result["pagination"] == {"total": 1, "returned": 1}
+
+
+def test_the_number_of_other_urls_is_left_out_too() -> None:
+    mine, other = {"uuid": "mine"}, {"uuid": "other"}
+    exchanges = [
+        {"seq": 1, "method": "GET", "url": "https://webhook.site/token", "response": {"data": [other, other]}},
+        {"seq": 2, "method": "POST", "url": "https://webhook.site/token", "response": mine},
+        {"seq": 3, "method": "GET", "url": "https://webhook.site/token", "response": {"data": [mine, other]}},
+    ]
+    calls = [{"seq": seq, "result": {"account": {"tokens_seen": 2}}} for seq in (1, 3)]
+    drop_other_objects(exchanges, calls)
+    assert [call["result"]["account"]["tokens_seen"] for call in calls] == [0, 1]

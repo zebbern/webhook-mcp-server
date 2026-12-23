@@ -15,6 +15,7 @@ the tool check and the live_auth tier.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 from collections import defaultdict
@@ -97,6 +98,13 @@ def _take_date_from(requests: list[dict[str, Any]]) -> dt.datetime:
 class _Ctx:
     def __init__(self, app: AppContext) -> None:
         self.request_context = type("RC", (), {"lifespan_context": app})()
+
+
+@pytest.fixture(autouse=True)
+def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the live run waited for is in the recording already."""
+    sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda seconds: sleep(0))
 
 
 @pytest.mark.asyncio

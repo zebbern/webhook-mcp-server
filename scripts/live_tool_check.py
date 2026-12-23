@@ -195,8 +195,11 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                     return await http.post(f"{SITE}/{token_a}", json={"dynamic": True})
 
             pending = asyncio.create_task(slow_post())
-            await asyncio.sleep(1.5)
-            newest = await c.call("get_request", webhook_token=token_a)
+            for _ in range(10):  # until the held request is there: sending it takes a while on a busy machine
+                await asyncio.sleep(0.5)
+                newest = await c.call("get_request", webhook_token=token_a)
+                if newest["request"]["uuid"] != latest["request"]["uuid"]:
+                    break
             answered = await c.call("update_request", webhook_token=token_a, request_id=newest["request"]["uuid"], response_content="answered dynamically", response_status=299)
             response = await pending
             c.expect(answered.get("response_delivered") is True and response.status_code == 299 and response.text == "answered dynamically", "update_request answered the held request", f"api_status={answered.get('response_api_status')}; caller got {response.status_code} {response.text[:30]!r}")
@@ -290,7 +293,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
 
             # --- wait_for_request over the socket --------------------------------
             async def fire() -> None:
-                await asyncio.sleep(1)
+                await asyncio.sleep(3)  # the socket has connected by then
                 await c.call("send_requests", expect_success=None, webhook_token=token_a, data={"ping": time.time()})
 
             task = asyncio.create_task(fire())
@@ -327,12 +330,12 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             if quiet.get("token"):
                 created_tokens.append(quiet["token"])
                 await c.call("send_requests", webhook_token=quiet["token"], data={"stored": False})
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(2)
                 stored = await c.call("get_webhook_requests", webhook_token=quiet["token"])
                 c.expect(stored.get("total_requests") == 0, "request_limit=0 stores nothing", f"{stored.get('total_requests')} stored")
             await c.call("configure_webhook", webhook_token=token_a, actions=False)
             await c.call("send_requests", webhook_token=token_a, data={"actions": "off"})
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(2)
             silent = await c.call("get_request", webhook_token=token_a)
             with_actions, without = event_record(waited["request"]["uuid"]), event_record(silent["request"]["uuid"])
             c.expect(bool(with_actions["custom_action_output"]) and not without["custom_action_output"], "actions=false skips custom actions", f"on={str(with_actions['custom_action_output'])[:60]} off={without['custom_action_output']}")
@@ -426,11 +429,20 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             cursor = page_now.get("next_since")
             c.expect(isinstance(cursor, int), "get_webhook_requests returns next_since", str(cursor))
             httpx.post(f"{SITE}/{token_a}", content="after-cursor", timeout=30)
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(2)
             newer = await c.call("get_webhook_requests", webhook_token=token_a, since=cursor)
             c.expect(len(newer.get("requests", [])) == 1 and newer.get("next_since", 0) > cursor, "since cursor returns only what arrived after it", f"{len(newer.get('requests', []))} newer, next_since={newer.get('next_since')}")
             searched = await c.call("search_requests", webhook_token=token_a, query="method:POST OR method:PUT", since=cursor)
             c.expect(len(searched.get("requests", [])) == 1, "search_requests combines a query with since", f"{len(searched.get('requests', []))} matches")
+
+            # The list shows a burst out of order at first. The cursor must not skip what is still missing.
+            async with httpx.AsyncClient(timeout=30) as sender:
+                await asyncio.gather(*(sender.post(f"{SITE}/{token_a}", content=f"burst-{n}") for n in range(8)))
+            burst = await c.call("get_webhook_requests", webhook_token=token_a, since=newer.get("next_since"))
+            await asyncio.sleep(2)
+            rest = await c.call("get_webhook_requests", webhook_token=token_a, since=burst.get("next_since"))
+            seen = sorted(req["content"] for page in (burst, rest) for req in page.get("requests", []))
+            c.expect(seen == [f"burst-{n}" for n in range(8)], "next_since skips nothing in a burst", f"{len(burst.get('requests', []))} + {len(rest.get('requests', []))} of 8")
 
             # --- deletes ------------------------------------------------------------
             unreadable = await c.call("delete_all_requests", expect_success=False, webhook_token=token_a, date_to="2020-01-01")
@@ -439,10 +451,12 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             typo = await session.call_tool("delete_all_requests", {"webhook_token": token_a, "typ": "dns"})
             by_type = await c.call("delete_all_requests", webhook_token=token_a, request_type="dns")
             c.expect(typo.is_error is True and by_type.get("matched", 0) >= 1, "an unknown argument is refused and deletes nothing", f"{typo.content[0].text[:80]} matched={by_type.get('matched')}")
+            blank = await c.call("delete_request", expect_success=False, webhook_token=token_a, request_id=" ")
             await asyncio.sleep(2)
             dns_left = await c.call("search_requests", webhook_token=token_a, request_type="dns")
             web_left = await c.call("search_requests", webhook_token=token_a, request_type="web")
             c.expect(dns_left.get("total_found") == 0 and web_left.get("total_found", 0) > 2, "delete_all_requests by type leaves the other types", f"dns={dns_left.get('total_found')} web={web_left.get('total_found')}")
+            c.expect("blank" in blank.get("message", "") and web_left.get("total_found", 0) > 2, "a blank request_id deletes nothing", blank.get("message", "")[:80])
             await c.call("delete_request", webhook_token=token_a, request_id=file_req["uuid"])
             bulk = await c.call("delete_all_requests", webhook_token=token_a, query="method:PUT")
             await asyncio.sleep(1)
@@ -476,7 +490,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             }
             text = json.dumps({"calls": sanitize(calls)}, indent=1, ensure_ascii=False)
             for name in names:
-                text = text.replace(json.dumps(name)[1:-1], "Recorded User")
+                text = text.replace(json.dumps(name, ensure_ascii=False)[1:-1], "Recorded User")
             (record_dir / "tools.json").write_text(text + "\n", encoding="utf-8")
             print(f"recorded {len(c.calls)} tool calls to {record_dir}")
 
