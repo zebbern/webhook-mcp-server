@@ -281,8 +281,18 @@ async def test_long_custom_action_output_is_shortened_but_keeps_the_reason() -> 
     shown, _ = await _shown_and_listed(custom_action_output=output, custom_action_errors=[SCRIPT])
     script, log = shown["custom_action_output"][SCRIPT], shown["custom_action_output"][LOG]
     assert script.startswith("line 1\nline 2\n") and script.endswith(f"\nline 400\n{reason}")
-    assert "truncated" in script and "truncated" in log
+    assert "truncated; use export_webhook_data" in script and "truncated; use export_webhook_data" in log
     assert len(script) < 2200 and len(log) < 2200
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_json_export_has_all_custom_action_output() -> None:
+    results = {"custom_action_output": {SCRIPT: [f"line {n}" for n in range(1, 401)]}, "custom_action_errors": [SCRIPT]}
+    respx.get(f"{BASE}/requests").mock(return_value=_listed({"uuid": "r1", **results}))
+    async with WebhookHttpClient() as client:
+        exported = (await RequestService(client).export_requests(TOKEN)).data["requests"][0]
+    assert {key: exported.get(key) for key in results} == results
 
 
 @pytest.mark.asyncio

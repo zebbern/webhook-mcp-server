@@ -31,6 +31,7 @@ from utils.validation import extract_token_reference, looks_like_alias, looks_li
 
 TOKEN = "550e8400-e29b-41d4-a716-446655440000"
 ALIAS = "my-alias_1"
+OTHER_ID = "6daee8d0-8234-4761-9350-ba5df7b40bd5"
 TOKEN_OBJECT = {"uuid": TOKEN, "alias": ALIAS, "premium": True, "default_status": 200, "request_limit": 100}
 
 
@@ -106,6 +107,46 @@ async def test_pasted_url_and_email_forms_work_and_a_uuid_costs_no_lookup() -> N
         assert result["success"] is True, result
     assert listing.call_count == 3
     assert not any(str(call.request.url).endswith(f"/token/{TOKEN}") for call in listing.calls)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_token_in_upper_case_is_used_in_lower_case() -> None:
+    """Live (2026-12-23): nothing below /token/{ID} is found, and the socket stays silent on such a channel."""
+    listing = respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}/requests").mock(return_value=httpx.Response(200, json={"data": []}))
+    for value in (TOKEN.upper(), f"https://webhook.site/{TOKEN.upper()}", f"{TOKEN.upper()}@emailhook.site", f"{TOKEN}.dnshook.site".upper()):
+        result = await _run("get_webhook_requests", {"webhook_token": value})
+        assert result["success"] is True, result
+        assert (await _run("get_webhook_email", {"webhook_token": value}))["email"] == f"{TOKEN}@emailhook.site"
+    assert listing.call_count == 4
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("get_request", {"request_id": OTHER_ID.upper()}),
+        ("update_request", {"request_id": OTHER_ID.upper(), "note": "x"}),
+        ("download_request_file", {"request_id": "r1", "file_id": OTHER_ID.upper()}),
+        ("download_request_file", {"request_id": OTHER_ID.upper(), "file_id": "f1"}),
+        ("delete_request", {"request_id": OTHER_ID.upper()}),
+        ("follow_email_link", {"request_id": OTHER_ID.upper()}),
+        ("extract_links_from_request", {"request_id": OTHER_ID.upper()}),
+        ("manage_custom_actions", {"action": "execute", "request_id": OTHER_ID.upper()}),
+        ("manage_custom_actions", {"action": "test", "type": "log", "parameters": {"text": "x"}, "request_id": OTHER_ID.upper()}),
+        ("manage_custom_actions", {"action": "test", "type": "log", "parameters": {"text": "x"}, "action_id": OTHER_ID.upper()}),
+        ("manage_custom_actions", {"action": "create", "type": "log", "parameters": {"text": "x"}, "order": 1, "condition": OTHER_ID.upper()}),
+        ("manage_custom_actions", {"action": "delete", "action_id": OTHER_ID.upper()}),
+    ],
+    ids=lambda value: value if isinstance(value, str) else " ".join(value),
+)
+async def test_other_ids_in_upper_case_are_sent_in_lower_case(tool: str, args: dict) -> None:
+    """Live: a request, file or action is not found by such an id, and a condition is passed over without a word."""
+    respx.route(url__startswith=WEBHOOK_SITE_API).mock(return_value=httpx.Response(200, json={}))  # only what is sent counts
+    await _run(tool, {"webhook_token": TOKEN, **args})
+    sent = " ".join(str(call.request.url) + call.request.content.decode() for call in respx.calls)
+    assert OTHER_ID in sent and OTHER_ID.upper() not in sent
 
 
 @pytest.mark.asyncio

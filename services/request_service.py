@@ -58,7 +58,7 @@ SOCKET_POLL_INTERVAL_SECONDS = 10.0
 SOCKET_CONNECT_TIMEOUT_SECONDS = 5.0
 BODY_PREVIEW_CHARS = 2000
 _TRUNCATION_NOTE = "\n...[truncated; use export_webhook_data for the full body]"
-_OUTPUT_TRUNCATION_NOTE = "\n...[truncated; export_webhook_data with format=csv has all of it]...\n"
+_OUTPUT_TRUNCATION_NOTE = "\n...[truncated; use export_webhook_data for all of it]...\n"
 FOLLOW_TIMEOUT_SECONDS = 15.0
 FOLLOW_MAX_REDIRECTS = 5
 FOLLOW_MAX_BYTES = 65536
@@ -1314,6 +1314,8 @@ class RequestService:
                 "sender": req.get("sender"),
                 "checks": req.get("checks"),
                 "files": req.get("files"),
+                "custom_action_output": req.get("custom_action_output"),
+                "custom_action_errors": req.get("custom_action_errors"),
                 "created_at": req.get("created_at"),
                 "user_agent": self._extract_header(req, "User-Agent"),
                 "content_type": self._extract_header(req, "Content-Type"),

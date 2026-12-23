@@ -9,12 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `get_request` shows what custom actions did for the request: what each one printed (`custom_action_output`) and which ones failed (`custom_action_errors`)
+- `get_request` shows what custom actions did for the request: what each one printed (`custom_action_output`) and which ones failed (`custom_action_errors`). `export_webhook_data(format="json")` has the same for every request, in full
 
 ### Fixed
 
 - `get_request` on a URL that does not exist or has expired is an error. It used to be a success with "No requests found", like for a URL that is still empty. The same answer came after the newest request was deleted, even with older ones left; now the newest of those is returned
 - `export_webhook_data(format="csv")` counts requests. A body with line breaks used to count once per line, so 15 requests were reported as 57
+- Ids in upper case work in every tool. webhook.site finds next to nothing by them, and an action whose `condition` was given in upper case ran every time
 - The server tells clients its version, which was empty. Run from a source folder, it and `server_status` report the version of that code; `server_status` used to report the one of the last `pip install -e`
 
 ## [3.0.1] - 2026-12-23

@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from models.app_context import AppContext
 from models.schemas import DeleteFilters, SearchFilters, ToolResult, WebhookConfig
@@ -49,6 +49,9 @@ Token = Annotated[
     str,
     Field(description="Webhook UUID or alias from create_webhook / configure_webhook; a webhook.site URL or {token}@emailhook.site address works too"),
 ]
+# webhook.site finds requests, files and actions by an id in lower case only, and runs an action
+# whose condition is given in upper case without looking at the condition (all seen live).
+Id = Annotated[str, AfterValidator(lambda value: value.lower() if looks_like_uuid(value) else value)]
 # Free text that often carries JSON (a response body, a note, a variable value).
 # The MCP SDK pre-parses JSON-looking strings into objects for any field whose
 # annotation is not exactly `str`, so accept the object form too and serialise it.
@@ -102,7 +105,7 @@ async def _resolve_token(ctx: Context[AppContext], value: str | None) -> str | N
         return None
     reference = extract_token_reference(value)
     if looks_like_uuid(reference):
-        return reference
+        return reference.lower()  # nothing below /token/{ID} is found, and the socket stays silent (seen live)
     if not looks_like_alias(reference):
         raise ValidationError(
             f"Invalid webhook token: expected a UUID, an alias (3-32 letters, digits, - or _), "
@@ -409,7 +412,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     async def get_request(
         webhook_token: Token,
         ctx: Context[AppContext],
-        request_id: str | None = None,
+        request_id: Id | None = None,
         raw: bool = False,
     ) -> dict[str, Any]:
         """Return one captured event: the newest by default, or request_id.
@@ -427,7 +430,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     @mcp.tool(annotations=WRITE_IDEMPOTENT)
     async def update_request(
         webhook_token: Token,
-        request_id: str,
+        request_id: Id,
         ctx: Context[AppContext],
         note: JsonText = None,
         response_content: JsonText = None,
@@ -465,8 +468,8 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     @mcp.tool(annotations=RO)
     async def download_request_file(
         webhook_token: Token,
-        request_id: str,
-        file_id: str,
+        request_id: Id,
+        file_id: Id,
         ctx: Context[AppContext],
         max_bytes: int = 5_000_000,
     ) -> dict[str, Any]:
@@ -484,7 +487,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     @mcp.tool(annotations=DESTRUCTIVE)
     async def delete_request(
         webhook_token: Token,
-        request_id: str,
+        request_id: Id,
         ctx: Context[AppContext],
     ) -> dict[str, Any]:
         """Delete one captured HTTP, email, or DNS event by request id."""
@@ -649,7 +652,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     async def follow_email_link(
         webhook_token: Token,
         ctx: Context[AppContext],
-        request_id: str | None = None,
+        request_id: Id | None = None,
         url: str | None = None,
     ) -> dict[str, Any]:
         """Open the verify / magic-link / reset URL from a captured sign-up email.
@@ -680,15 +683,15 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         action: ActionAction,
         ctx: Context[AppContext],
         webhook_token: str | None = None,
-        action_id: str | None = None,
-        request_id: str | None = None,
+        action_id: Id | None = None,
+        request_id: Id | None = None,
         type: str | None = None,
         parameters: dict[str, Any] | None = None,
         order: int | None = None,
         disabled: bool | None = None,
         queue: bool | None = None,
         delay: int | None = None,
-        condition: str | None = None,
+        condition: Id | None = None,
         queue_id: int | None = None,
         name: str | None = None,
         search: str | None = None,
@@ -1134,7 +1137,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     async def extract_links_from_request(
         webhook_token: Token,
         ctx: Context[AppContext],
-        request_id: str | None = None,
+        request_id: Id | None = None,
         filter_domain: str | None = None,
     ) -> dict[str, Any]:
         """Pull confirm, reset, magic-link, and other URLs from a captured email or HTTP body.

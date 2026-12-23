@@ -369,6 +369,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             # --- export ------------------------------------------------------------
             exported = await c.call("export_webhook_data", webhook_token=token_a, limit=200)
             c.expect(exported.get("request_count", 0) >= 6 and any(r.get("html_content") for r in exported.get("requests", [])), "export_webhook_data json includes html", f"{exported.get('request_count')} rows")
+            printed = [r["custom_action_output"] for r in exported.get("requests", []) if r.get("custom_action_output")]
+            c.expect(bool(printed), "export_webhook_data json includes custom action output", f"{len(printed)} requests, {str(printed[:1])[:80]}")
             csv = await c.call("export_webhook_data", webhook_token=token_a, format="csv")
             c.expect(csv.get("csv", "").startswith("uuid,") and csv.get("request_count") == exported.get("request_count"), "export_webhook_data csv counts the same requests", f"{csv.get('request_count')} rows, {csv.get('csv', '').count(chr(10))} lines")
             # The export endpoint allows 3 calls a minute; the 4th must fail with a clear wait, not hang.
@@ -434,6 +436,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             # --- URL references and the since cursor -------------------------------
             by_url = await c.call("get_webhook_info", webhook_token=f"{SITE}/{token_a}")
             c.expect(by_url.get("token") == token_a, "webhook_token accepts a pasted webhook.site URL", str(by_url.get("token")))
+            shouted = await c.call("get_request", webhook_token=token_a.upper(), request_id=file_req["uuid"].upper())
+            c.expect((shouted.get("request") or {}).get("uuid") == file_req["uuid"], "ids in upper case are the same ids", shouted.get("message", ""))
             unknown = await c.call("get_webhook_info", expect_success=False, webhook_token="no-such-alias-mcp")
             c.expect("No webhook with alias" in unknown.get("message", ""), "unknown alias is a clear validation error", unknown.get("message", "")[:70])
             page_now = await c.call("get_webhook_requests", webhook_token=token_a, limit=100)
@@ -476,8 +480,9 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(after.get("total_found") == 0, "delete_all_requests removed the PUTs", f"{after.get('total_found')} left")
             newest = await c.call("get_request", webhook_token=token_a)
             await c.call("delete_request", webhook_token=token_a, request_id=newest["request"]["uuid"])
-            before_it = (await c.call("get_request", webhook_token=token_a, raw=True)).get("request") or {}
-            c.expect(before_it.get("sorting", newest["request"]["sorting"]) < newest["request"]["sorting"], "get_request finds the newest one left after a delete", str(before_it.get("created_at")))
+            next_one = (await c.call("get_request", webhook_token=token_a, raw=True)).get("request") or {}
+            still_there = await c.call("get_webhook_requests", webhook_token=token_a, limit=1)
+            c.expect([next_one.get("uuid")] == [r["uuid"] for r in still_there.get("requests", [])] != [newest["request"]["uuid"]], "get_request finds the newest one left after a delete", str(next_one.get("created_at")))
             await c.call("delete_all_requests", webhook_token=token_a)
             emptied = await c.call("get_request", webhook_token=token_a)
             c.expect(emptied.get("request", "missing") is None, "get_request on a URL that was emptied", emptied.get("message", ""))
