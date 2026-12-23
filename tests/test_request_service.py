@@ -17,6 +17,7 @@ from models.schemas import DeleteFilters, SearchFilters
 from services.request_service import RequestService
 from services.webhook_service import WebhookService
 from tests.live_client import live_client
+from utils.http_client import WebhookApiError
 
 pytestmark = pytest.mark.live
 
@@ -135,8 +136,8 @@ async def test_delete_all_requests():
 
 
 @pytest.mark.asyncio
-async def test_get_latest_request_empty_webhook():
-    """Test getting latest request from empty webhook."""
+async def test_get_latest_request_empty_and_deleted_webhook():
+    """Test getting latest request from an empty webhook, and from one that is gone."""
     async with live_client() as client:
         webhook_service = WebhookService(client)
         request_service = RequestService(client)
@@ -151,5 +152,6 @@ async def test_get_latest_request_empty_webhook():
         assert result.data["request"] is None
         assert "No requests found" in result.message
         
-        # Cleanup
         await webhook_service.delete(token)
+        with pytest.raises(WebhookApiError, match="not found"):
+            await request_service.get_request(token)

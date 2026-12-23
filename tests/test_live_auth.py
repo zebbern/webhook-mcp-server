@@ -10,13 +10,14 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 
+import httpx
 import pytest
 
 from services.account_service import AccountService
 from services.actions_service import ActionsService
 from services.request_service import RequestService
 from services.webhook_service import WebhookService
-from utils.http_client import WebhookHttpClient
+from utils.http_client import WEBHOOK_SITE_API, WebhookHttpClient
 
 pytestmark = [pytest.mark.live_auth, pytest.mark.asyncio]
 
@@ -145,6 +146,8 @@ async def test_global_variable_round_trip(client: WebhookHttpClient) -> None:
 
 async def test_csv_export_and_raw_body(client: WebhookHttpClient, token: str) -> None:
     requests = RequestService(client)
+    async with httpx.AsyncClient(timeout=30) as sender:
+        await sender.post(f"{WEBHOOK_SITE_API}/{token}", content="three\nlines\nof text")
     await requests.send_multiple(token, payloads=[{"hello": "csv"}])
     await asyncio.sleep(2)
     latest = await requests.get_request(token, raw=True)
@@ -152,3 +155,4 @@ async def test_csv_export_and_raw_body(client: WebhookHttpClient, token: str) ->
     assert "csv" in latest.data["raw_body"]
     exported = await requests.export_requests(token, format="csv")
     assert exported.data["csv"].startswith("uuid,")
+    assert "three\nlines\nof text" in exported.data["csv"] and exported.data["request_count"] == 2

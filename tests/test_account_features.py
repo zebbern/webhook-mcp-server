@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import json
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -17,7 +19,7 @@ from services.database_service import DatabaseService
 from services.request_service import RequestService
 from services.schedule_service import ScheduleService
 from services.webhook_service import WebhookService
-from utils.http_client import WEBHOOK_SITE_API, WebhookApiError, WebhookHttpClient
+from utils.http_client import WEBHOOK_SITE_API, RawResponse, WebhookApiError, WebhookHttpClient
 from utils.validation import ValidationError, resolve_default_expiry
 
 TOKEN = "550e8400-e29b-41d4-a716-446655440000"
@@ -187,13 +189,100 @@ async def test_get_request_latest_retries_after_404_then_raw() -> None:
     assert result.data["raw_body"] == '{"hello":1}'
 
 
+def _not_found(what: str) -> httpx.Response:
+    """The 404 of the live API (2026-12-23)."""
+    return httpx.Response(404, json={"success": False, "error": {"message": f"{what} not found", "id": ""}})
+
+
+def _listed(*requests: dict) -> httpx.Response:
+    total = len(requests)
+    return httpx.Response(200, json={"data": requests, "total": total, "per_page": 1, "current_page": 1, "is_last_page": True, "from": 1, "to": total})
+
+
+@pytest.fixture
+def no_retry_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("services.request_service.LATEST_RETRY_SECONDS", 0)
+
+
 @pytest.mark.asyncio
 @respx.mock
-async def test_get_request_empty_token_returns_none() -> None:
-    respx.get(f"{BASE}/request/latest").mock(return_value=httpx.Response(404, json={}))
+@pytest.mark.parametrize("answer", ["Request", 'Request "e4c7b0f9-5c04-4c6b-a827-d443893ed21f"'], ids=["never used", "cleared"])
+async def test_get_request_of_an_empty_url_is_no_error(answer: str, no_retry_pause: None) -> None:
+    respx.get(f"{BASE}/request/latest").mock(return_value=_not_found(answer))
+    respx.get(f"{BASE}/requests").mock(return_value=_listed())
     async with WebhookHttpClient() as client:
         result = await RequestService(client).get_request(TOKEN)
-    assert result.success is True and result.data["request"] is None
+    assert result.to_dict() == {"success": True, "message": "No requests found for this webhook", "request": None}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_request_of_an_unknown_url_is_an_error(no_retry_pause: None) -> None:
+    """Expired and deleted ones answer the same. It used to be "No requests found", a success."""
+    respx.get(url__startswith=BASE).mock(return_value=_not_found(f'Token "{TOKEN}"'))
+    async with WebhookHttpClient() as client:
+        with pytest.raises(WebhookApiError, match=f'Token "{TOKEN}" not found'):
+            await RequestService(client).get_request(TOKEN)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_request_finds_what_is_left_after_the_newest_was_deleted(no_retry_pause: None) -> None:
+    """Live: `latest` goes on answering 404 with the id of the deleted one until the next request."""
+    respx.get(f"{BASE}/request/latest").mock(return_value=_not_found('Request "1edeb904-35db-4fdd-884c-b4d8e5dd51ed"'))
+    listing = respx.get(f"{BASE}/requests").mock(return_value=_listed({"uuid": "r1", "type": "web", "method": "POST", "content": "body 1"}))
+    respx.get(f"{BASE}/request/r1/raw").mock(return_value=httpx.Response(200, content=b"body 1", headers={"content-type": "text/plain"}))
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client).get_request(TOKEN, raw=True)
+    assert result.data["request"]["uuid"] == "r1" and result.data["raw_body"] == "body 1"
+    assert listing.calls[0].request.url.params["sorting"] == "newest"
+
+
+LOG, SCRIPT, SILENT = "70ada624-9140-4f91-a345-b7beea3b0052", "b15132a8-6742-4ff1-b135-e3855074ce41", "5be00e06-2acb-4cf0-b322-1f19c0b689e1"
+
+
+async def _shown_and_listed(**fields: object) -> tuple[dict, dict]:
+    """One request as get_request returns it, and as the list does."""
+    captured = {"uuid": "r1", "type": "web", "method": "POST", "content": "", **fields}
+    respx.get(f"{BASE}/request/latest").mock(return_value=httpx.Response(200, json=captured))
+    respx.get(f"{BASE}/requests").mock(return_value=_listed(captured))
+    async with WebhookHttpClient() as client:
+        service = RequestService(client)
+        return (await service.get_request(TOKEN)).data["request"], (await service.get_all(TOKEN)).data["requests"][0]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_request_shows_what_custom_actions_did() -> None:
+    """Live: the lines each action printed, and the ids of the failed ones, whose last line is the reason."""
+    reason = "Cannot use operator '+' with 'number' and 'string' @ line 2, position 5"
+    shown, listed = await _shown_and_listed(
+        custom_action_output={LOG: ["hello POST"], SCRIPT: ["before", reason], SILENT: []}, custom_action_errors=[SCRIPT]
+    )
+    assert shown["custom_action_output"] == {LOG: "hello POST", SCRIPT: f"before\n{reason}", SILENT: ""}
+    assert shown["custom_action_errors"] == [SCRIPT]
+    assert {key: value for key, value in shown.items() if not key.startswith("custom_action")} == listed
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("fields", [{"custom_action_output": [], "custom_action_errors": []}, {}], ids=["no action ran", "absent"])
+async def test_get_request_is_silent_about_custom_actions_when_none_ran(fields: dict) -> None:
+    shown, listed = await _shown_and_listed(**fields)
+    assert shown == listed and "custom_action_output" not in shown
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_long_custom_action_output_is_shortened_but_keeps_the_reason() -> None:
+    """Live: webhook.site keeps every line of a loop, and a line of up to 10,000 characters."""
+    reason = "Cannot use operator '+' with 'number' and 'string' @ line 4, position 5"
+    output = {SCRIPT: [*(f"line {n}" for n in range(1, 401)), reason], LOG: ["b" * 10_000 + "..."]}
+    shown, _ = await _shown_and_listed(custom_action_output=output, custom_action_errors=[SCRIPT])
+    script, log = shown["custom_action_output"][SCRIPT], shown["custom_action_output"][LOG]
+    assert script.startswith("line 1\nline 2\n") and script.endswith(f"\nline 400\n{reason}")
+    assert "truncated" in script and "truncated" in log
+    assert len(script) < 2200 and len(log) < 2200
 
 
 @pytest.mark.asyncio
@@ -250,6 +339,51 @@ async def test_export_json_pages_and_csv_uses_export_endpoint() -> None:
     assert as_json.data["requests"][0]["html_content"] == "<b>x</b>"
     assert as_json.data["pagination"]["pages_fetched"] == 2
     assert as_csv.data["request_count"] == 2 and as_csv.data["csv"].startswith("uuid,type")
+
+
+def _recorded_exports() -> tuple[bytes, list[str]]:
+    """The CSV export of a live run, and the ids in the JSON export of the same URL."""
+    calls = json.loads((Path(__file__).parent / "recordings" / "live" / "tools.json").read_text(encoding="utf-8"))["calls"]
+    exports = {call["result"]["export_format"]: call["result"] for call in calls if call["tool"] == "export_webhook_data" and call["result"]["success"]}
+    return exports["csv"]["csv"].encode(), [request["uuid"] for request in exports["json"]["requests"]]
+
+
+@pytest.mark.asyncio
+async def test_csv_export_counts_requests_and_not_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cut off anywhere, only the requests that are there as a whole count."""
+    exported, ids = _recorded_exports()
+    starts = sorted(exported.index(f"\n{uuid},".encode()) + 1 for uuid in ids)
+    ends = [*starts[1:], len(exported)]
+    assert exported.count(b"\n") > len(ids) + 1, "no line breaks in the recorded bodies"
+
+    client = WebhookHttpClient()
+    service = RequestService(client)
+
+    async def count(cut: int, truncated: bool) -> int:
+        body = RawResponse(exported[:cut], "text/csv", 200, "", truncated=truncated)
+        monkeypatch.setattr(client, "get_raw", AsyncMock(return_value=body))
+        return (await service.export_requests(TOKEN, format="csv")).data["request_count"]
+
+    assert await count(len(exported), truncated=False) == len(ids)
+    for cut in sorted({*range(starts[0], len(exported), 40), *(end - back for end in ends for back in (0, 1, 2))}):
+        assert await count(cut, truncated=True) == sum(end <= cut for end in ends), exported[cut - 40 : cut]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_csv_export_with_large_and_binary_bodies() -> None:
+    """Both seen live: the csv module stops at a field of 128 KB, and before Python 3.11 at a NUL."""
+    rows = [b'r%d,"%s\n\0"\n' % (n, b"x" * 300_000) for n in range(20)]
+    respx.get(f"{BASE}/requests/export").mock(
+        side_effect=[
+            httpx.Response(200, content=b"uuid,content\n" + b"".join(rows[:3]), headers={"content-type": "text/csv"}),
+            httpx.Response(200, content=b"uuid,content\n" + b"".join(rows), headers={"content-type": "text/csv"}),
+            httpx.Response(200, content=b"\n", headers={"content-type": "text/csv"}),  # an empty URL
+        ]
+    )
+    async with WebhookHttpClient() as client:
+        results = [await RequestService(client).export_requests(TOKEN, format="csv") for _ in range(3)]
+    assert [(r.data["request_count"], r.data["truncated"]) for r in results] == [(3, False), (16, True), (0, False)]
 
 
 @pytest.mark.asyncio

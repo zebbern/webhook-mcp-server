@@ -414,9 +414,9 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     ) -> dict[str, Any]:
         """Return one captured event: the newest by default, or request_id.
 
-        Set raw=true to also get the untouched body (raw_body). Use for a quick
-        peek; prefer wait_for_email after a sign-up, or get_webhook_requests to
-        see history.
+        Shows what custom actions printed and which failed. raw=true adds the
+        untouched body (raw_body). Prefer wait_for_email after a sign-up, or
+        get_webhook_requests to see history.
         """
 
         def _op(webhook_token: str) -> Awaitable[ToolResult]:

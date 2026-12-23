@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
+import re
+from pathlib import Path
 
 import httpx
 import pytest
 import respx
+from mcp import Client
 
+import server
+from services import status_service
 from services.request_service import RequestService
-from services.status_service import StatusService
+from services.status_service import StatusService, server_version
 from utils.http_client import WEBHOOK_SITE_API, WebhookApiError, WebhookHttpClient
 
 TOKEN = "550e8400-e29b-41d4-a716-446655440000"
@@ -133,3 +139,31 @@ async def test_server_status_without_key_and_with_bad_key() -> None:
     assert anonymous.data["realtime_socket"].startswith("unavailable")
     assert rejected.success is False and "rejected" in rejected.message
     assert "realtime_socket" not in rejected.data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["legacy", "auto"])  # the initialize handshake, and server/discover since 2026-07-28
+async def test_a_client_is_told_the_version_of_the_server(mode: str) -> None:
+    project = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    async with Client(server.mcp, mode=mode) as client:
+        assert client.server_info.version == re.findall(r'^version = "(.+)"$', project, re.MULTILINE)[0]
+
+
+@pytest.mark.parametrize("beside_it", [None, '[project]\nname = "another-project"\nversion = "0.0.1"\n'])
+def test_the_version_of_an_installed_server_comes_from_the_package(
+    beside_it: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(status_service, "__file__", str(tmp_path / "services" / "status_service.py"))
+    if beside_it:
+        (tmp_path / "pyproject.toml").write_text(beside_it, encoding="utf-8")
+    monkeypatch.setattr(importlib.metadata, "version", {"webhook-mcp-server": "9.8.7"}.__getitem__)
+    assert server_version() == "9.8.7"
+
+
+def test_copied_code_without_a_package_has_no_version(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def not_installed(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(status_service, "__file__", str(tmp_path / "services" / "status_service.py"))
+    monkeypatch.setattr(importlib.metadata, "version", not_installed)
+    assert server_version() == "unknown"

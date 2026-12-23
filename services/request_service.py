@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import csv
+import io
 import time
 from contextlib import AsyncExitStack
 from dataclasses import replace
@@ -29,6 +31,7 @@ from utils.email_extract import (
 )
 from utils.http_client import (
     PAGE_SIZE_MAX,
+    RAW_MAX_BYTES,
     WEBHOOK_SITE_API,
     WebhookApiError,
     WebhookHttpClient,
@@ -55,6 +58,7 @@ SOCKET_POLL_INTERVAL_SECONDS = 10.0
 SOCKET_CONNECT_TIMEOUT_SECONDS = 5.0
 BODY_PREVIEW_CHARS = 2000
 _TRUNCATION_NOTE = "\n...[truncated; use export_webhook_data for the full body]"
+_OUTPUT_TRUNCATION_NOTE = "\n...[truncated; export_webhook_data with format=csv has all of it]...\n"
 FOLLOW_TIMEOUT_SECONDS = 15.0
 FOLLOW_MAX_REDIRECTS = 5
 FOLLOW_MAX_BYTES = 65536
@@ -119,6 +123,39 @@ def preview_body(value: str | None, limit: int = BODY_PREVIEW_CHARS) -> str | No
     if len(value) <= limit:
         return value
     return value[:limit] + _TRUNCATION_NOTE
+
+
+def _custom_action_results(req: dict[str, Any]) -> dict[str, Any]:
+    """What each custom action printed for a request, by action id, and the ids of the failed ones.
+
+    Long output loses its middle: the last line of a failed action is the reason (seen live).
+    """
+    results: dict[str, Any] = {}
+    output = req.get("custom_action_output")
+    if output:  # {action id: [lines]}, but [] when no action ran
+        half = BODY_PREVIEW_CHARS // 2
+        texts = {action_id: "\n".join(lines) for action_id, lines in output.items()}
+        results["custom_action_output"] = {
+            action_id: text if len(text) <= BODY_PREVIEW_CHARS else text[:half] + _OUTPUT_TRUNCATION_NOTE + text[-half:]
+            for action_id, text in texts.items()
+        }
+    if req.get("custom_action_errors"):
+        results["custom_action_errors"] = req["custom_action_errors"]
+    return results
+
+
+def _csv_row_count(text: str, truncated: bool) -> int:
+    """How many requests a CSV export holds; a body in quotes can contain line breaks.
+
+    Of a truncated export only the whole rows count. With one more character at its end the
+    last row is always an incomplete one, also when the cut fell exactly between two rows.
+    """
+    csv.field_size_limit(RAW_MAX_BYTES)  # 128 KB by default, and a body can have more (seen live)
+    text = text.replace("\0", "")  # an error before Python 3.11, and webhook.site leaves them in
+    if truncated:
+        text += "x"
+    rows = sum(1 for _ in csv.reader(io.StringIO(text, newline="")))
+    return max(rows - (2 if truncated else 1), 0)  # the header is a row too
 
 
 class RequestService:
@@ -253,21 +290,29 @@ class RequestService:
             raw: Also return the untouched body (text, capped) from the /raw endpoint
 
         Returns:
-            ToolResult with the request, or request=None when the token is empty
+            ToolResult with the request and what custom actions did for it, or request=None
+            when the token exists and is empty
         """
         path = f"/token/{webhook_token}/request/{request_id or 'latest'}"
         try:
             data = await self._get_with_latest_retry(path, retry=request_id is None)
         except WebhookApiError as exc:
-            if exc.status_code == 404 and request_id is None:
+            if exc.status_code != 404 or request_id is not None:
+                raise
+            # `latest` answers 404 for an empty URL, for one that does not exist (any more), and
+            # after the newest request was deleted, even with older ones left (all seen live).
+            # The list tells them apart. For a URL that does not exist it raises the 404 again.
+            page = await self._client.get(f"/token/{webhook_token}/requests", params=SearchFilters(limit=1).to_params())
+            if not page.get("data"):
                 return ToolResult(
                     success=True,
                     message="No requests found for this webhook",
                     data={"request": None},
                 )
-            raise
+            data = page["data"][0]
+            path = f"/token/{webhook_token}/request/{data['uuid']}"
 
-        payload: dict[str, Any] = {"request": self._format_request(data)}
+        payload: dict[str, Any] = {"request": {**self._format_request(data), **_custom_action_results(data)}}
         if raw:
             body = await self._client.get_raw(f"{path}/raw", accept="*/*", max_bytes=RAW_BODY_MAX_BYTES)
             payload["raw_body"] = body.text
@@ -1234,7 +1279,7 @@ class RequestService:
                 accept="text/csv",
             )
             csv_text = body.text
-            rows = max(csv_text.count("\n") - 1, 0) if csv_text.strip() else 0
+            rows = _csv_row_count(csv_text, body.truncated)
             return ToolResult(
                 success=True,
                 message=f"Exported {rows} requests as CSV" + (" (truncated)" if body.truncated else ""),

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.metadata
 import os
+import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 from models.schemas import ToolResult
@@ -13,11 +15,23 @@ from utils.realtime import SocketFactory, SocketWaiter
 from utils.safe_url import ALLOW_HOSTS_ENV, HostAllowList
 
 
-def _version() -> str:
+def server_version() -> str:
+    """The version of the code that runs.
+
+    In the source folder pyproject.toml has it: the package data of an editable install stays at
+    the version it was installed with. Beside installed code there is no pyproject.toml of ours.
+    """
+    try:
+        project = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        project = ""
+    source = re.search(r'^name = "webhook-mcp-server"\nversion = "(.+)"$', project, re.MULTILINE)
+    if source:
+        return source[1]
     try:
         return importlib.metadata.version("webhook-mcp-server")
     except importlib.metadata.PackageNotFoundError:
-        return "unknown (not installed as a package)"
+        return "unknown"
 
 
 class StatusService:
@@ -38,7 +52,7 @@ class StatusService:
     async def report(self, check_socket: bool = True) -> ToolResult:
         key_set = bool(self._client.api_key)
         report: dict[str, Any] = {
-            "version": _version(),
+            "version": server_version(),
             "api_key_set": key_set,
             "default_expiry_seconds": self._default_expiry,
             "follow_email_link_allow_hosts": {

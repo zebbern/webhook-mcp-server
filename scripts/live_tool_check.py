@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -91,7 +92,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
     cleanup: list[tuple[str, dict[str, Any]]] = []
 
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-        await session.initialize()
+        init = await session.initialize()
         c = Check(session)
         tools = await session.list_tools()
         names = sorted(t.name for t in tools.tools)
@@ -100,6 +101,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
         try:
             status = await c.call("server_status")
             c.expect(status.get("account", {}).get("authenticated") is True and status.get("realtime_socket") == "connected", "server_status sees key, account and socket", json.dumps(status.get("account")))
+            version = init.server_info.version
+            c.expect(bool(version) and version == status.get("version"), "initialize names the version of the server", repr(version))
 
             # --- webhooks -----------------------------------------------------
             a = await c.call("create_webhook")
@@ -148,6 +151,10 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 c.expect(any(g.get("id") == group_id for g in groups.get("groups", [])), "manage_groups list shows the group", "")
 
             # --- requests -------------------------------------------------------
+            empty = await c.call("get_request", webhook_token=token_a)
+            c.expect(empty.get("request", "missing") is None, "get_request on a URL that got nothing yet", empty.get("message", ""))
+            unknown = await c.call("get_request", expect_success=False, webhook_token=str(uuid.uuid4()))
+            c.expect("not found" in unknown.get("message", ""), "get_request on a URL that does not exist is an error", unknown.get("message", ""))
             await c.call("send_requests", webhook_token=token_a, data={"event": "one", "link": "https://example.com/verify?token=abc&u=1"}, headers={"X-Check": "1"})
             multi = await c.call("send_requests", webhook_token=token_a, payloads=[{"n": 1}, {"n": 2}], method="PUT", delay_ms=100)
             c.expect(multi.get("success_count") == 2, "send_requests PUT x2", str(multi.get("results", ""))[:80])
@@ -181,11 +188,6 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             links = await c.call("extract_links_from_request", webhook_token=token_a, request_id=None)
             noted = await c.call("update_request", webhook_token=token_a, request_id=file_req["uuid"], note="checked by live_tool_check")
             c.expect(noted.get("note") == "checked by live_tool_check", "update_request stored the note", noted.get("note_path", ""))
-
-            def event_record(request_id: str) -> dict[str, Any]:
-                """The event as webhook.site keeps it; no tool shows its custom action output."""
-                headers = {"Api-Key": api_key, "Accept": "application/json"}
-                return httpx.get(f"{SITE}/token/{token_a}/request/{request_id}", headers=headers, timeout=30).json()
 
             # dynamic response: token listens 5s, we answer the pending request (no socket listener attached)
             await c.call("configure_webhook", webhook_token=token_a, listen=5)
@@ -337,9 +339,18 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             await c.call("send_requests", webhook_token=token_a, data={"actions": "off"})
             await asyncio.sleep(2)
             silent = await c.call("get_request", webhook_token=token_a)
-            with_actions, without = event_record(waited["request"]["uuid"]), event_record(silent["request"]["uuid"])
-            c.expect(bool(with_actions["custom_action_output"]) and not without["custom_action_output"], "actions=false skips custom actions", f"on={str(with_actions['custom_action_output'])[:60]} off={without['custom_action_output']}")
+            with_actions = await c.call("get_request", webhook_token=token_a, request_id=waited["request"]["uuid"])
+            on, off = (answer["request"].get("custom_action_output") for answer in (with_actions, silent))
+            c.expect(bool(on) and not off, "actions=false skips custom actions", f"on={str(on)[:60]} off={off}")
             await c.call("configure_webhook", webhook_token=token_a, actions=True)
+            # On token_b, because a queued action such as the one of token_a replaces what the others printed.
+            broken = await c.call("manage_custom_actions", webhook_token=token_b, action="create", type="script", order=1, parameters={"script": "echo('before')\nx = 5 + \"4\""})
+            broken_id = broken.get("action", {}).get("uuid")
+            await c.call("send_requests", webhook_token=token_b, data={"script": "fails"})
+            await asyncio.sleep(2)
+            failed = (await c.call("get_request", webhook_token=token_b)).get("request") or {}
+            printed = failed.get("custom_action_output", {}).get(broken_id, "")
+            c.expect(failed.get("custom_action_errors") == [broken_id] and printed.startswith("before\nCannot use operator"), "get_request shows what a custom action printed and why it failed", repr(printed))
             aged = await c.call("delete_all_requests", webhook_token=token_a, date_to="now-7d")
             c.expect(aged.get("success") is True, "delete_all_requests with a date expression", aged.get("message", "")[:60])
 
@@ -359,7 +370,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             exported = await c.call("export_webhook_data", webhook_token=token_a, limit=200)
             c.expect(exported.get("request_count", 0) >= 6 and any(r.get("html_content") for r in exported.get("requests", [])), "export_webhook_data json includes html", f"{exported.get('request_count')} rows")
             csv = await c.call("export_webhook_data", webhook_token=token_a, format="csv")
-            c.expect(csv.get("csv", "").startswith("uuid,"), "export_webhook_data csv", f"{csv.get('request_count')} rows")
+            c.expect(csv.get("csv", "").startswith("uuid,") and csv.get("request_count") == exported.get("request_count"), "export_webhook_data csv counts the same requests", f"{csv.get('request_count')} rows, {csv.get('csv', '').count(chr(10))} lines")
             # The export endpoint allows 3 calls a minute; the 4th must fail with a clear wait, not hang.
             limited = None
             for _ in range(3):
@@ -463,6 +474,13 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             await asyncio.sleep(1)
             after = await c.call("search_requests", webhook_token=token_a, query="method:PUT")
             c.expect(after.get("total_found") == 0, "delete_all_requests removed the PUTs", f"{after.get('total_found')} left")
+            newest = await c.call("get_request", webhook_token=token_a)
+            await c.call("delete_request", webhook_token=token_a, request_id=newest["request"]["uuid"])
+            before_it = (await c.call("get_request", webhook_token=token_a, raw=True)).get("request") or {}
+            c.expect(before_it.get("sorting", newest["request"]["sorting"]) < newest["request"]["sorting"], "get_request finds the newest one left after a delete", str(before_it.get("created_at")))
+            await c.call("delete_all_requests", webhook_token=token_a)
+            emptied = await c.call("get_request", webhook_token=token_a)
+            c.expect(emptied.get("request", "missing") is None, "get_request on a URL that was emptied", emptied.get("message", ""))
 
         finally:
             for tool, args in reversed(cleanup):

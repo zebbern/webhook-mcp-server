@@ -6,7 +6,7 @@ Everything here was observed against the live API on a Pro account (2026-09-03/0
 
 - `PUT /token/{id}` replaces the whole record. A body with only `alias` resets status, content, timeout and CORS. The server reads the token first and merges every update (same for actions, schedules, templates, variables, databases, users).
 - `POST /token` ignores `listen`; only `PUT` sets it. `configure_webhook` sends a follow-up `PUT` when a new token asks for `listen`.
-- With an API key, tokens are permanent (`premium: true`). `expiry` (max 604800 s) is optional; `WEBHOOK_SITE_DEFAULT_EXPIRY` sets a default.
+- With an API key, tokens are permanent (`premium: true`). `expiry` (max 604800 s) is optional; `WEBHOOK_SITE_DEFAULT_EXPIRY` sets a default. An expired URL goes on capturing until webhook.site removes it, within about a minute; then the API and the capture URL answer 404, as for one that never existed (2026-12-23).
 - `description` is accepted and returned although the API reference does not list it.
 - `request_limit` above 10000 is accepted where the plan allows it (20000 worked on Pro; Enterprise goes to 100000). The client no longer caps it at 10000.
 - `alias: null` on `PUT` removes an alias (`configure_webhook(alias="")`). Aliases are 3-32 letters, digits, `-` or `_`.
@@ -20,6 +20,8 @@ Everything here was observed against the live API on a Pro account (2026-09-03/0
 
 - The list endpoint pages at most 100 items and reports `is_last_page`; `export_webhook_data` pages through it. The account-level CSV export is limited to 3 calls per minute and answers 429 with `Retry-After`.
 - `/request/latest` can 404 for one or two seconds after a capture; `get_request` retries once.
+- `/request/latest` also answers 404 when there is nothing to show, and the message says why: `Request not found` for a URL that got nothing yet, `Token "<id>" not found` for one that does not exist, was deleted or has expired, and `Request "<uuid>" not found` after the newest request was deleted. The last one stays until the next capture, even with older requests left. The list has no such gap: 200 with what there is, or 404 for an unknown URL. So after a 404 `get_request` asks the list (2026-12-23).
+- In the CSV export a field with a line break or a quote stands in quotes, with every quote in it doubled, so one request can take many lines. Bodies are complete (300 KB came back whole) and keep their NUL bytes. A URL without requests exports a single line break (2026-12-23).
 - Notes go to the singular path `PUT /token/{id}/request/{rid}`; the plural path in the docs answers 404. Notes are capped at 10000 characters.
 - Set Response (`PUT /token/{id}/request/{rid}/response`, base64 body) returns `{"status": 2}` when it reached a waiting caller and `1` when nobody was waiting: never held, already answered, an email or DNS lookup, or an unknown request id (2026-12-22/23). Until late October 2026 the same answers were `3` and `2`, and a request was only held while a socket listener was subscribed; now `listen > 0` is enough. `respond_to_next_request` does the whole flow.
 - The search language accepts exclusion (`-method:GET`), `_exists_:field`, `note:`, geo fields (`country_code:DE`), date ranges (`created_at:[now-1h TO now]`) and the `sorting` field: `sorting:>N` returns exactly the requests created after the one with `sorting` N. `date_from` / `date_to` take date expressions such as `now-7d`.
@@ -50,6 +52,7 @@ Everything here was observed against the live API on a Pro account (2026-09-03/0
 - Actions also run on incoming emails. A `send_email` action to the token's own inbox loops unless a `condition` on `$request.type$` guards it (37 emails in a minute, seen).
 - Outbound actions (`http`, `send_request`, `slack_send_message`, schedules) pointed at a webhook.site URL are detected as recursion, disabled, and the account owner gets an email.
 - `execute` re-runs all saved actions on a request and overwrites the stored output; `error_notifications` defaults to off.
+- Every request, also in the list, carries `custom_action_output`, the lines each action printed as `{action id: [lines]}` (`[]` when none ran), and `custom_action_errors`, the ids of the actions that failed. The reason is the last line of such an action. All lines are kept, each cut at 2,000 characters from a script and at 10,000 from a `log`. An `extract_jsonpath` on a body that is not JSON does not count as failed, it only prints the error. A queued action that has run usually leaves nothing but its own lines. The CSV export has the lines in a column per action, and for the errors just the word `Array` (2026-12-23).
 - `conditions` (plural) accepts the operators `regex` (with `/delimiters/`), `nex`, `null`, `nnull` on top of the documented twenty; the singular `condition` answers "Unknown operator" for those. The operator maps come from the frontend bundle (`actionConditionOperators`).
 - `set_variable` has modes `text`, `random`, `random_number` (`random_number.from/to`), `date` and `math` (`round(1 + 2.5, 0)` set 4).
 - `text_map` uses the condition operator codes (`ew`, `ct`, ...), not their spelled-out names.
