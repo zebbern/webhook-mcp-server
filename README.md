@@ -34,13 +34,13 @@ Security helper tools (SSRF, XSS, canary tokens) are for **authorized testing on
 
 ```bash
 # Using uvx (recommended - no install needed)
-uvx webhook-mcp-server==3.0.0
+uvx webhook-mcp-server==3.0.1
 
 # Or install via pip
-pip install webhook-mcp-server==3.0.0
+pip install webhook-mcp-server==3.0.1
 ```
 
-Use `3.0.0` or newer. `2.1.3` does not start on MCP 2.0; 3.0 renames a few tools (see [Upgrading from 2.x](#upgrading-from-2x)).
+Use `3.0.1` or newer. `2.1.3` does not start on MCP 2.0; 3.0 renames a few tools (see [Upgrading from 2.x](#upgrading-from-2x)).
 
 ### VS Code / GitHub Copilot
 
@@ -52,7 +52,7 @@ Add to `.vscode/mcp.json`:
     "webhook-mcp-server": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["webhook-mcp-server==3.0.0"]
+      "args": ["webhook-mcp-server==3.0.1"]
     }
   }
 }
@@ -67,7 +67,7 @@ Add to `.cursor/mcp.json` (project) or your user MCP config:
   "mcpServers": {
     "webhook-mcp-server": {
       "command": "uvx",
-      "args": ["webhook-mcp-server==3.0.0"]
+      "args": ["webhook-mcp-server==3.0.1"]
     }
   }
 }
@@ -82,7 +82,7 @@ Add to `claude_desktop_config.json`:
   "mcpServers": {
     "webhook-mcp-server": {
       "command": "uvx",
-      "args": ["webhook-mcp-server==3.0.0"]
+      "args": ["webhook-mcp-server==3.0.1"]
     }
   }
 }

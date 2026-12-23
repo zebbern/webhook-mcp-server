@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-23
+
 ### Added
 
 - `delete_all_requests` and `export_webhook_data` take `request_type`. A filtered delete reports how many requests it `matched`
@@ -270,7 +272,9 @@ Full coverage of the documented webhook.site API. With `WEBHOOK_SITE_API_KEY` se
 - Core webhook creation and management
 - Request capture and retrieval
 
-[Unreleased]: https://github.com/zebbern/webhook-mcp-server/compare/v2.2.2...HEAD
+[Unreleased]: https://github.com/zebbern/webhook-mcp-server/compare/v3.0.1...HEAD
+[3.0.1]: https://github.com/zebbern/webhook-mcp-server/compare/v3.0.0...v3.0.1
+[3.0.0]: https://github.com/zebbern/webhook-mcp-server/compare/v2.2.2...v3.0.0
 [2.2.2]: https://github.com/zebbern/webhook-mcp-server/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/zebbern/webhook-mcp-server/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/zebbern/webhook-mcp-server/compare/v2.1.3...v2.2.0
