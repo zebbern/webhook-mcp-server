@@ -1,9 +1,13 @@
 """Quick script to create a webhook and get temp email."""
 import asyncio
 import os
+import sys
+from pathlib import Path
 
-from services.webhook_service import WebhookService
-from utils.http_client import WebhookHttpClient
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from services.webhook_service import WebhookService  # noqa: E402
+from utils.http_client import WebhookHttpClient  # noqa: E402
 
 
 async def main():

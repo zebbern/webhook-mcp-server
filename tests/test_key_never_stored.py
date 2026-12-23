@@ -13,7 +13,6 @@ import pytest
 import respx
 
 from services.request_service import RequestService
-from services.webhook_service import WebhookService
 from utils import recorder
 from utils.http_client import WEBHOOK_SITE_API, WebhookHttpClient
 
@@ -24,18 +23,16 @@ KEY = "11111111-2222-4333-8444-555555555555"
 @pytest.mark.asyncio
 @respx.mock
 async def test_capture_url_requests_carry_no_api_key_but_api_calls_do() -> None:
-    capture = respx.route(url=f"{WEBHOOK_SITE_API}/{TOKEN}").mock(return_value=httpx.Response(404, text="configured 404"))
+    capture = respx.route(url=f"{WEBHOOK_SITE_API}/{TOKEN}").mock(return_value=httpx.Response(404, text="configured 404", headers={"X-Request-Id": "r1"}))
     api = respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}").mock(return_value=httpx.Response(200, json={"uuid": TOKEN}))
     async with WebhookHttpClient(api_key=KEY) as client:
-        sent = await WebhookService(client).send_data(TOKEN, {"a": 1}, headers={"X-Test": "1"})
-        multi = await RequestService(client).send_multiple(TOKEN, [{"b": 2}], method="PUT")
+        sent = await RequestService(client).send_multiple(TOKEN, [{"a": 1}, {"b": 2}], method="PUT", headers={"X-Test": "1"})
         await client.get(f"/token/{TOKEN}")
     for call in capture.calls:
         assert "api-key" not in {k.lower() for k in call.request.headers}
     assert capture.calls[0].request.headers["X-Test"] == "1"
     assert api.calls[0].request.headers["Api-Key"] == KEY
-    assert sent.success is True and sent.data["status_code"] == 404
-    assert multi.success is True
+    assert sent.success is True and sent.data["results"][1]["status_code"] == 404
 
 
 @pytest.mark.asyncio

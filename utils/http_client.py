@@ -579,15 +579,6 @@ class WebhookHttpClient:
         except httpx.RequestError as e:
             raise WebhookApiError(f"DELETE request failed: {str(e)}") from e
 
-    async def post_raw(
-        self,
-        url: str,
-        json: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> httpx.Response:
-        """Perform POST request to an absolute URL (not using base_url)."""
-        return await self.request_raw("POST", url, json=json, headers=headers)
-
     async def request_raw(
         self,
         method: str,

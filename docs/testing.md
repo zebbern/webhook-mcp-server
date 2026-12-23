@@ -32,7 +32,7 @@ Recordings (`tests/recordings/`):
 Recordings are public, so `utils/recorder.py` replaces personal data before it is written:
 
 - Mailboxes become `userxxx@example.com`-style addresses and public IPs `203.0.113.10` or `2001:db8:1111`, at their original length so truncated previews replay identically.
-- Where the recording was made becomes `City`, `Region`, `Country`, `ZZ` and `Example Network` (64496), also inside CSV exports.
+- Where the recording was made becomes `City`, `Region`, `Country`, `ZZ` and `Example Network` (64496), also inside CSV exports and in the variables that custom actions make (`req.0.city`).
 - The account's users become user `1001` named `Recorded User`, its team `2002`, and their dates the first of January 2026.
 - The active API key becomes `00000000-0000-4000-8000-0000000000ee`.
 

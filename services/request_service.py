@@ -35,6 +35,7 @@ from utils.http_client import (
     WEBHOOK_SITE_API,
     WebhookApiError,
     WebhookHttpClient,
+    api_error,
     pagination_summary,
 )
 from utils.safe_url import (
@@ -354,20 +355,22 @@ class RequestService:
                 f"/token/{webhook_token}/request/{request_id}",
                 f"/token/{webhook_token}/requests/{request_id}",
             )
-            last_error: WebhookApiError | None = None
+            error: WebhookApiError | None = None
             for path in note_paths:
                 try:
                     await self._client.put(path, json_data={"note": note})
                     outcome["note"] = note
                     outcome["note_path"] = path
-                    last_error = None
+                    error = None
                     break
                 except WebhookApiError as exc:
-                    last_error = exc
+                    # Of two 404 the first says what is missing, the second always 'Token "token" not found' (seen live).
+                    if error is None or exc.status_code != 404:
+                        error = exc
                     if exc.status_code != 404:
                         break
-            if last_error is not None:
-                outcome["note_error"] = str(last_error)
+            if error is not None:
+                outcome["note_error"] = str(error)
 
         if response_content is not None or response_status is not None or response_headers is not None:
             payload: dict[str, Any] = {}
@@ -530,6 +533,8 @@ class RequestService:
             # Microsecond creation timestamp; pass the largest one back as `since`.
             "sorting": req.get("sorting"),
         }
+        if req.get("note"):
+            formatted["note"] = preview_body(req["note"])
         if req.get("html_content"):
             formatted["html_omitted"] = True
         attachments = RequestService._attachments(req)
@@ -1211,6 +1216,17 @@ class RequestService:
                     json=payload,
                     headers=headers,
                 )
+                # A URL that took the request says so, whatever status it is set to answer. An unknown URL does not,
+                # nor one whose rate_limit action blocked the request (seen live).
+                if "x-request-id" not in response.headers:
+                    error = api_error(method.upper(), f"/{webhook_token}", response)
+                    # The answers of a URL with a broken action, "Internal Error" and "Entity not found", do not tell.
+                    if response.status_code == 500 or "Entity not found" in str(error):
+                        raise WebhookApiError(
+                            f"{error}. A custom action can cause this: one with a provider_id that does not exist, or with "
+                            "wrong parameters, which manage_custom_actions(action='list') names in unusable_actions"
+                        )
+                    raise error
                 results.append({
                     "index": i,
                     "success": True,
@@ -1229,9 +1245,10 @@ class RequestService:
             if delay_ms > 0 and i < len(payloads) - 1:
                 await asyncio.sleep(delay_ms / 1000.0)
         
+        errors = [entry["error"] for entry in results if not entry["success"]]
         return ToolResult(
             success=fail_count == 0,
-            message=f"Sent {success_count}/{len(payloads)} requests successfully",
+            message=f"Sent {success_count}/{len(payloads)} requests successfully" + (f". {errors[0]}" if errors else ""),
             data={
                 "total": len(payloads),
                 "success_count": success_count,
@@ -1280,16 +1297,19 @@ class RequestService:
             )
             csv_text = body.text
             rows = _csv_row_count(csv_text, body.truncated)
+            data = {
+                "webhook_token": webhook_token,
+                "export_format": "csv",
+                "request_count": rows,
+                "truncated": body.truncated,
+                "csv": csv_text,
+            }
+            if ",Array," in csv_text:
+                data["custom_action_errors_note"] = "webhook.site writes Array whether an action failed or not; format=json has the ids"
             return ToolResult(
                 success=True,
                 message=f"Exported {rows} requests as CSV" + (" (truncated)" if body.truncated else ""),
-                data={
-                    "webhook_token": webhook_token,
-                    "export_format": "csv",
-                    "request_count": rows,
-                    "truncated": body.truncated,
-                    "csv": csv_text,
-                },
+                data=data,
             )
 
         items, pagination = await self._client.paginate(
@@ -1314,6 +1334,7 @@ class RequestService:
                 "sender": req.get("sender"),
                 "checks": req.get("checks"),
                 "files": req.get("files"),
+                "note": req.get("note"),
                 "custom_action_output": req.get("custom_action_output"),
                 "custom_action_errors": req.get("custom_action_errors"),
                 "created_at": req.get("created_at"),

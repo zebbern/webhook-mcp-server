@@ -33,11 +33,8 @@ async def webhook_with_requests():
         token = create_result.data["token"]
         
         # Send some test requests
-        await webhook_service.send_data(token, {"event": "first", "id": 1})
-        await asyncio.sleep(0.3)
-        await webhook_service.send_data(token, {"event": "second", "id": 2})
-        await asyncio.sleep(0.3)
-        await webhook_service.send_data(token, {"event": "third", "id": 3})
+        events = [{"event": name, "id": number} for number, name in enumerate(("first", "second", "third"), 1)]
+        await RequestService(client).send_multiple(token, events, delay_ms=300)
         await asyncio.sleep(2.0)  # a capture takes up to 1.3 s to show in the list
         
         yield token, client
@@ -118,7 +115,7 @@ async def test_delete_all_requests():
         create_result = await webhook_service.create()
         token = create_result.data["token"]
         
-        await webhook_service.send_data(token, {"test": "data"})
+        await request_service.send_multiple(token, [{"test": "data"}])
         await asyncio.sleep(2.0)
         assert (await request_service.get_all(token, limit=10)).data["total_requests"] == 1
         
@@ -133,6 +130,24 @@ async def test_delete_all_requests():
         
         # Cleanup
         await webhook_service.delete(token)
+
+
+@pytest.mark.asyncio
+async def test_send_requests_to_a_webhook_and_to_one_that_is_gone():
+    """The capture URL of a deleted webhook answers too, with a 404."""
+    async with live_client() as client:
+        webhook_service = WebhookService(client)
+        request_service = RequestService(client)
+        token = (await webhook_service.create()).data["token"]
+
+        sent = await request_service.send_multiple(token, [{"event": "test"}, {"value": 42}])
+        assert sent.success is True
+        assert [entry["status_code"] for entry in sent.data["results"]] == [200, 200]
+
+        await webhook_service.delete(token)
+        lost = await request_service.send_multiple(token, [{"event": "test"}])
+        assert lost.success is False
+        assert "Sent 0/1" in lost.message and "not found" in lost.message
 
 
 @pytest.mark.asyncio

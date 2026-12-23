@@ -61,6 +61,11 @@ def test_a_recording_does_not_say_where_or_on_whose_account_it_was_made() -> Non
     assert sanitize({"user_type_id": 100, "email": "jörg@bücher.example"})["email"] == "user@examplexxx.com"
     # A setting, not a place.
     assert sanitize({"type": "s3", "parameters": {"region": "eu-west-1"}})["parameters"] == {"region": "eu-west-1"}
+    # The variables that a webhook_get_requests action makes of each request (seen live).
+    variables = {"req.0.city": None, "req.1.city": "Springfield", "req.1.country": "Freedonia", "req.1.region": "North", "req.1.team_id": 77, "s3.region": "eu"}
+    assert sanitize(variables) == {
+        "req.0.city": None, "req.1.city": "City", "req.1.country": "Country", "req.1.region": "Region", "req.1.team_id": 2002, "s3.region": "eu",
+    }
     # What the run made on the account keeps its own id, name and dates. 0 means nobody.
     variable = {"id": 5, "name": "example", "created_at": date, "user_id": 0}
     assert sanitize(variable) == variable
@@ -91,6 +96,8 @@ def test_the_recordings_hold_nothing_but_stand_ins() -> None:
     exchanges, calls = _recorded()
     assert [e["seq"] for e in exchanges if sanitize(e) != e] == []
     assert [call["seq"] for call in calls if sanitize(call) != call] == []
+    types = json.loads((RECORDINGS.parent / "action_types_live.json").read_text(encoding="utf-8"))["exchanges"]
+    assert [exchange["type"] for exchange in types if sanitize(exchange) != exchange] == []
 
 
 def test_objects_the_run_did_not_create_are_left_out() -> None:

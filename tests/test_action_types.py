@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,7 +23,7 @@ def test_reference_covers_every_type_with_a_live_verdict() -> None:
         assert entry["verified"]["status"] in action_types.STATUS_TEXT, name
         assert entry["verified"]["checked_at"] == data["verified_at"], name
     assert "mock" in types and "validate_json" in types  # exist live, absent from the API list
-    assert sum(1 for e in types.values() if e["verified"]["status"] == "ok") >= 30
+    assert sum(1 for e in types.values() if e["verified"]["status"] == "ok") >= 29
 
 
 def test_live_required_params_are_marked() -> None:
@@ -31,6 +32,33 @@ def test_live_required_params_are_marked() -> None:
     assert "500" in condition["params"]["value"]["live_note"]
     assert condition["params"]["input"]["required"] is True
     assert action_types.required_params(action_types.all_types()["text_map"]) == ["source", "operator", "variable_name", "default", "mappings"]
+
+
+def test_types_that_run_through_a_provider_say_so() -> None:
+    """Live, 2026-12-23: a URL with an sftp action without `provider_id`, optional in the docs, answers with a 500."""
+    for name in ("sftp_download", "sftp_upload", "ssh_run_command"):
+        assert action_types.describe(name)["verified"]["status"] == "needs_provider"
+        with pytest.raises(ValidationError, match="needs parameters: provider_id"):
+            action_types.validate_action(name, {"host": "h", "username": "u", "path": "/", "content": "c", "command": "ls"})
+        assert "needs provider_id to be set" in (action_types.unusable(name, {"host": "h"}) or "")  # a saved one
+    for name, entry in action_types.all_types().items():
+        assert entry["verified"]["status"] == "needs_provider" or not entry["params"].get("provider_id"), name
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "verdict"),
+    [
+        (200, {"success": True, "result": {"output": {"a": ["JSON is valid."]}}}, "ok"),
+        (200, {"success": True, "result": {"output": {"a": ["Could not send email: Message body empty"]}}}, "runtime_error"),
+        (200, {"success": True, "result": {"output": {"a": ['Dropbox: Could not get file "/a": No query results for model [App\\Models\\Provider] 1']}}}, "needs_provider"),
+        (404, {"success": False, "error": {"message": "Entity not found", "ids": ["1"]}}, "needs_provider"),
+    ],
+)
+def test_the_live_run_calls_a_type_ok_only_when_it_worked(status: int, body: dict, verdict: str) -> None:
+    """Answers of 2026-12-23. The middle two were called ok, which the reference shows as "verified working"."""
+    from scripts.verify_action_types import classify
+
+    assert classify(status, body, {"parameters": {"provider_id": "1"}})[0] == verdict
 
 
 def test_describe_and_summarise_shapes() -> None:
@@ -54,6 +82,128 @@ def test_validate_action_rejects_unknown_and_incomplete() -> None:
         action_types.validate_action("condition", {"operator": "eq", "action": "stop"})
     action_types.validate_action("condition", {"input": "$request.type$", "operator": "eq", "value": "web", "action": "stop"})
     action_types.validate_action("http", {"mode": "json"}, partial=True)
+
+
+ROW = {"input": "a", "operator": "eq", "value": "a"}
+CONDITIONS = {"conditions": [ROW], "mode": "all", "action": "noop"}
+HTTP = {"url": "https://example.com/", "method": "POST"}
+MAP = {"source": "a", "operator": "eq", "variable_name": "m", "default": "x", "mappings": [{"from": "a", "to": "b"}]}
+RANDOM = {"name": "v", "mode": "random_number"}
+
+
+@pytest.mark.parametrize(
+    ("name", "parameters", "why"),
+    [
+        # The URL answered every request with a 500 and stored none of them.
+        ("http", {**HTTP, "headers": {"X-A": "1"}}, "headers as text .One 'Name: value' per line"),
+        ("http", {**HTTP, "content": {"a": 1}}, "content as text"),
+        ("http", {**HTTP, "auth": {"mode": "basic", "username": ["u"]}}, "auth.username as text"),
+        ("http", {**HTTP, "mode": "multipart", "multipart": {"a": "b"}}, "multipart as a list of objects"),
+        ("http", {**HTTP, "retry": {"enabled": True, "retries": "two"}}, "retry.retries as a number"),
+        ("modify_response", {"headers": ["X-A: 1"]}, "headers as text"),
+        ("conditions", {**CONDITIONS, "conditions": [ROW, {"input": "$a$", "operator": "ex"}]}, r"conditions.\*.value in every row"),
+        ("conditions", {**CONDITIONS, "conditions": [{**ROW, "value": ["a"]}]}, r"conditions.\*.value as text"),
+        ("conditions", {**CONDITIONS, "conditions": json.dumps([ROW])}, "conditions as a list of objects"),
+        ("conditions", {**CONDITIONS, "conditions": ROW}, "conditions as a list of objects"),
+        ("text_map", {**MAP, "mappings": [{"to": "b"}]}, r"mappings.\*.from in every row"),
+        ("text_map", {**MAP, "mappings": {"a": "b"}}, "mappings as a list of objects"),
+        ("rate_limit", {"period": "1m", "count": 5}, "period as a number"),
+        ("rate_limit", {"period": "$n$", "count": 5}, "period as a number"),
+        ("webhook_get_requests", {"token_id": TOKEN, "max": "$n$"}, "max as a number .A .variable. is not replaced here"),
+        ("http", {**HTTP, "retry": {"enabled": True, "retries": 1, "delay": "$n$"}}, "retry.delay as a number"),
+        ("set_variable", RANDOM, "from and to"),
+        ("set_variable", {**RANDOM, "random_number": {"from": 5, "to": 3}}, "from and to, the lower one first"),
+        ("set_variable", {**RANDOM, "random_number": [{"from": 1, "to": 2}]}, "random_number as an object"),
+        ("set_variable", {"name": "v", "mode": "random", "random": {"length": "five"}}, "random.length as a number"),
+        # It was passed over, or the action failed each time.
+        ("set_variable", {"name": "v", "mode": "random", "random": [{"length": 5}]}, "random as an object"),
+        ("set_variable", {"name": "v", "mode": "date", "date": {"format": "Y/m/d"}}, "date.format to be one of iso8601, .*, user, not 'Y/m/d'"),
+        ("rate_limit", {"period": 60, "count": "many"}, "count as a number"),
+        ("http", {**HTTP, "auth": "user:password"}, "auth as an object"),
+        ("http", {**HTTP, "retry": True}, "retry as an object"),
+        ("http", {**HTTP, "timeout": {"seconds": 5}}, "timeout as a number"),
+        ("send_email", {"recipient": ["a@example.com"], "subject": "s"}, "recipient as text"),
+        ("google_sheets_add_row", {"provider_id": "p", "spreadsheet_id": "s", "range": "A1", "values": ["a"]}, "values as text"),
+        ("http", {**HTTP, "mode": "multipart", "multipart": [{"name": "a"}]}, r"multipart.\*.content in every row"),
+        ("text_replace", {"source": "a", "variable_name": "m", "replacements": [{"from": "a"}]}, r"replacements.\*.to in every row"),
+        # An unknown operator breaks the condition or never matches, an unknown action never stops, an unknown mode means all.
+        ("condition", {**ROW, "operator": "ex", "action": "stop"}, "operator to be one of eq, .*, lte, not 'ex'. Type 'conditions' knows it"),
+        ("condition", {**ROW, "operator": "equals", "action": "stop"}, "operator to be one of eq, .*, lte, not 'equals'$"),
+        ("condition", {**ROW, "action": "halt"}, "action to be one of stop, continue, noop, not 'halt'"),
+        ("condition", {**ROW, "action": "true"}, "not 'true'$"),
+        ("conditions", {**CONDITIONS, "conditions": [ROW, {**ROW, "operator": "equals"}]}, "not 'equals'"),
+        ("conditions", {**CONDITIONS, "mode": "any"}, "mode to be one of one, all, none, not 'any'"),
+        ("text_map", {**MAP, "operator": "ex"}, "not 'ex' .Compared against each mapping"),
+    ],
+)
+def test_parameters_that_webhook_site_saves_but_cannot_use_are_refused(name: str, parameters: dict, why: str) -> None:
+    """Live, 2026-12-23: the API answered 201 to each of these."""
+    with pytest.raises(ValidationError, match=why):
+        action_types.validate_action(name, parameters)
+
+
+@pytest.mark.parametrize(
+    ("name", "parameters"),
+    [
+        ("http", {**HTTP, "mode": "text", "multipart": [{"name": "", "content": ""}], "urlencoded": [{"name": "", "value": ""}], "auth": {"mode": None}, "timeout": None}),
+        ("http", {**HTTP, "content": 5, "multipart": [], "urlencoded": [], "auth": [], "retry": []}),
+        ("set_variable", {"name": "v", "mode": "text", "random": {"length": 16, "characters": [], "alphabet": ""}, "random_number": {"from": None, "to": None}, "date": {"format": "iso8601"}}),
+        # Settings that do not count: for another mode, or for a retry that is off.
+        ("http", {**HTTP, "mode": "text", "retry": {"enabled": False, "retries": "two", "delay": "x"}}),
+        ("set_variable", {"name": "v", "mode": "text", "random": {"length": "five"}}),
+        ("set_variable", {"name": "v", "mode": "date", "date": {"format": ""}}),
+        ("set_variable", {**RANDOM, "random_number": {"from": "$n$", "to": "$n$"}}),
+        ("set_variable", {**RANDOM, "random_number": {"from": "3", "to": "3"}}),
+        ("rate_limit", {"period": "60", "count": "$n$"}),
+        ("modify_response", {"status": 299}),
+        ("conditions", {**CONDITIONS, "conditions": [{"input": 5, "operator": "ex", "value": ""}]}),
+        ("conditions", {**CONDITIONS, "conditions": {"1": ROW, "3": ROW}}),
+    ],
+)
+def test_parameters_that_worked_live_are_accepted(name: str, parameters: dict) -> None:
+    """The first of http and of set_variable is what the web app saves."""
+    assert action_types.unusable(name, parameters) is None
+
+
+def test_a_condition_may_compare_with_an_empty_text() -> None:
+    """Live: `value` "" asks whether the input is empty. For other types the API calls an empty text missing."""
+    action_types.validate_action("condition", {"input": "", "operator": "eq", "value": "", "action": "stop"})
+    with pytest.raises(ValidationError, match="needs parameters: value"):
+        action_types.validate_action("condition", {"input": "", "operator": "eq", "action": "stop"})
+    with pytest.raises(ValidationError, match="needs parameters: default"):
+        action_types.validate_action("text_map", {**MAP, "default": ""})
+
+
+def test_a_type_that_is_newer_than_the_reference_is_left_to_webhook_site() -> None:
+    assert action_types.unusable("brand_new", {"headers": {}}) is None
+
+
+def test_the_examples_and_every_operator_are_accepted() -> None:
+    types = action_types.all_types()
+    examples = {name: entry["example"] for name, entry in types.items() if "example" in entry}
+    assert len(examples) >= 39 and not {name: why for name, example in examples.items() if (why := action_types.unusable(name, example))}
+    assert types["condition"]["params"]["operator"]["in"] == ["eq", "neq", "sw", "ew", "ct", "nct", "gt", "gte", "lt", "lte"]
+    operators = types["conditions"]["params"]["conditions.*.operator"]["in"]
+    assert len(operators) == 24
+    action_types.validate_action("conditions", {**CONDITIONS, "conditions": [{**ROW, "operator": operator} for operator in operators]})
+
+
+def test_the_generator_shows_the_settings_of_set_variable_as_objects() -> None:
+    """Live: webhook.site passes over a list of them, and a list for random_number breaks the URL."""
+    from scripts.gen_action_types import parse
+
+    documented = "### `set_variable`\n- `mode`: string\n- `random`: array\n- `random.*.length`: int, max:10000\n- `date.*.format`: string"
+    params = parse(documented)["set_variable"]["params"]
+    assert params["random.length"]["max"] == 10000 and "date.format" in params and not any("*" in param for param in params)
+    assert params["random"]["type"] == params["random_number"]["type"] == "object"
+
+
+def test_the_catalogue_has_what_the_generator_adds() -> None:
+    from scripts.gen_action_types import apply_live_additions
+
+    generated = json.loads(json.dumps(action_types.all_types()))
+    apply_live_additions(generated)
+    assert generated == action_types.all_types(), "run scripts/gen_action_types.py after a change of LIVE_ADDITIONS"
 
 
 def test_variables_reference_lists_verified_base_variables() -> None:
@@ -91,3 +241,28 @@ async def test_manage_custom_actions_serves_reference_without_a_token() -> None:
     no_token = await fn(action="list", ctx=ctx)
     assert no_token["success"] is False and "webhook_token is required" in no_token["message"]
     assert not app.actions.method_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["create", "update"])
+async def test_a_template_with_unusable_parameters_is_refused(action: str) -> None:
+    """Live: the API saved such a template, and the URL that includes it answered every request with a 500."""
+    from unittest.mock import AsyncMock
+
+    import server
+    from models.app_context import AppContext
+    from models.schemas import ToolResult
+
+    fields = ("client", "webhooks", "requests", "bounty", "account", "actions", "schedules", "databases")
+    app = AppContext(**{name: MagicMock(name=name) for name in fields})
+    saved = AsyncMock(return_value=ToolResult(success=True, message="saved"))
+    app.account.create_template = app.account.update_template = saved
+    ctx = type("Ctx", (), {"request_context": type("RC", (), {"lifespan_context": app})()})()
+    fn = server.mcp._tool_manager.get_tool("manage_templates").fn  # type: ignore[attr-defined]
+
+    step = {"type": "conditions", "order": 1, "parameters": {**CONDITIONS, "conditions": [{"input": "$a$", "operator": "ex"}]}}
+    refused = await fn(action=action, template_id=1, name="t", actions=[step], ctx=ctx)
+    assert refused["success"] is False and "conditions.*.value in every row" in refused["message"] and not saved.called
+    step["parameters"] = CONDITIONS
+    assert (await fn(action=action, template_id=1, name="t", actions=[step, {"order": 2}], ctx=ctx))["success"] is True
+    assert (await fn(action=action, template_id=1, name="t", ctx=ctx))["success"] is True

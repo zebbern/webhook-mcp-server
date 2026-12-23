@@ -16,7 +16,7 @@ from services.account_service import AccountService
 from services.actions_service import ActionsService
 from services.bugbounty_service import BugBountyService
 from services.database_service import DatabaseService
-from services.request_service import RequestService
+from services.request_service import RequestService, preview_body
 from services.schedule_service import ScheduleService
 from services.webhook_service import WebhookService
 from utils.http_client import WEBHOOK_SITE_API, RawResponse, WebhookApiError, WebhookHttpClient
@@ -297,6 +297,30 @@ async def test_json_export_has_all_custom_action_output() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_a_note_can_be_read_back() -> None:
+    long = "n" * 5000  # update_request takes up to 10,000 characters
+    shown, listed = await _shown_and_listed(note=long)
+    assert shown["note"] == listed["note"] == preview_body(long)
+    async with WebhookHttpClient() as client:
+        exported = (await RequestService(client).export_requests(TOKEN)).data["requests"][0]
+    assert exported["note"] == long
+    shown, listed = await _shown_and_listed(note=None)
+    assert "note" not in shown and "note" not in listed
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_note_on_an_unknown_request_says_which_one() -> None:
+    """Live: the path from the docs only ever says that a token named "token" does not exist."""
+    respx.put(f"{BASE}/request/r1").mock(return_value=_not_found('Request "r1"'))
+    respx.put(f"{BASE}/requests/r1").mock(return_value=_not_found('Token "token"'))
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client).update_request(TOKEN, "r1", note="hi")
+    assert result.success is False and 'Request "r1" not found' in result.message
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_update_request_uses_singular_paths_with_documented_fallback() -> None:
     singular = respx.put(f"{BASE}/request/r1").mock(return_value=httpx.Response(404, json={}))
     plural = respx.put(f"{BASE}/requests/r1").mock(return_value=httpx.Response(200, json={"note": "hi"}))
@@ -398,6 +422,19 @@ async def test_csv_export_with_large_and_binary_bodies() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_csv_export_says_that_array_is_no_error() -> None:
+    """Live: custom_action_errors is the word Array for every request, whether an action failed or not."""
+    exported, _ = _recorded_exports()
+    plain = b"uuid,type,custom_action_errors,note\nr1,web,,\n"
+    respx.get(f"{BASE}/requests/export").mock(side_effect=[httpx.Response(200, content=body) for body in (exported, plain)])
+    async with WebhookHttpClient() as client:
+        with_array, without = [(await RequestService(client).export_requests(TOKEN, format="csv")).data for _ in range(2)]
+    assert b",Array," in exported and "format=json" in with_array["custom_action_errors_note"]
+    assert "custom_action_errors_note" not in without
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_list_requests_exposes_pagination_and_attachments() -> None:
     respx.get(f"{BASE}/requests").mock(
         return_value=httpx.Response(
@@ -433,10 +470,46 @@ async def test_list_requests_exposes_pagination_and_attachments() -> None:
     assert email["attachments"][0]["filename"] == "invoice.pdf"
 
 
+def _captured(status: int) -> httpx.Response:
+    """The answer of a URL that exists, whatever status it is set to (live, 2026-12-23)."""
+    return httpx.Response(status, headers={"X-Request-Id": "6daee8d0-8234-4761-9350-ba5df7b40bd5", "X-Token-Id": TOKEN})
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_nothing_was_sent_to_a_url_that_does_not_exist() -> None:
+    capture = respx.post(f"{WEBHOOK_SITE_API}/{TOKEN}")
+    async with WebhookHttpClient() as client:
+        service = RequestService(client)
+        capture.side_effect = [_captured(404), _captured(500)]  # what the URL is set to answer
+        assert (await service.send_multiple(TOKEN, [{}, {}])).success is True
+        capture.side_effect = [_captured(200), _not_found(f'Token "{TOKEN}"')]  # it expired in between
+        result = await service.send_multiple(TOKEN, [{}, {}])
+        # What a rate_limit action answers (live, 2026-12-23). The request is not stored.
+        limited = {"success": False, "error": {"message": "This URL is rate limited.", "id": ""}}
+        capture.side_effect = [_captured(200), httpx.Response(429, json=limited)]
+        blocked = await service.send_multiple(TOKEN, [{}, {}])
+        # What a URL answers when one of its actions has parameters webhook.site cannot use (live, 2026-12-23).
+        internal = {"success": False, "error": {"message": "Internal Error. Contact Webhook.site Support.", "id": "624f"}}
+        capture.side_effect = [httpx.Response(500, json=internal)]
+        broken = await service.send_multiple(TOKEN, [{}])
+        # The same for a provider that does not exist.
+        provider = {"success": False, "error": {"message": "Entity not found", "ids": ["11111111-1111-4111-8111-111111111111"]}}
+        capture.side_effect = [httpx.Response(404, json=provider)]
+        unknown = await service.send_multiple(TOKEN, [{}])
+    assert broken.success is False and "500 (Internal Error" in broken.message and "unusable_actions" in broken.message
+    assert unknown.success is False and "404 (Entity not found)" in unknown.message and "provider_id that does not exist" in unknown.message
+    assert "provider_id" not in result.message
+    assert blocked.message.startswith("Sent 1/2") and "429 (This URL is rate limited.)" in blocked.message
+    assert "unusable_actions" not in blocked.message
+    assert result.success is False and result.message.startswith("Sent 1/2") and f'Token "{TOKEN}" not found' in result.message
+    assert [entry["success"] for entry in result.data["results"]] == [True, False] and result.data["fail_count"] == 1
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_send_multiple_uses_method_and_headers() -> None:
-    route = respx.put(f"{WEBHOOK_SITE_API}/{TOKEN}").mock(return_value=httpx.Response(202))
+    route = respx.put(f"{WEBHOOK_SITE_API}/{TOKEN}").mock(return_value=_captured(202))
     async with WebhookHttpClient() as client:
         result = await RequestService(client).send_multiple(
             TOKEN, payloads=[{"a": 1}, {"b": 2}], method="put", headers={"X-Test": "yes"}
@@ -640,6 +713,169 @@ async def test_action_update_without_saved_parameters_or_without_the_action() ->
             await svc.update(TOKEN, "gone", order=2)
     assert json.loads(put.calls[0].request.content)["name"] == "renamed"
     assert put.call_count == 1
+
+
+GATE, OTHER_GATE, GATED = "6daee8d0-8234-4761-9350-ba5df7b40bd5", "387c19e0-20ac-469c-921c-d3f8ecd89a43", "c2be10d0-d88c-4411-b564-8b9797765564"
+
+
+def _action(uuid: str, order: int, type: str = "log", **fields: object) -> dict:
+    """A saved action as the live API lists it."""
+    return {
+        "uuid": uuid, "token_id": TOKEN, "name": None, "type": type, "disabled": False, "queue": False, "queue_id": None,
+        "delay": 0, "condition": None, "parameters": {"text": "x"}, "order": order, **fields,
+    }
+
+
+COMPARE = {"input": "a", "operator": "eq", "value": "b", "action": "noop"}
+
+# Live, 2026-12-23: with each of these the action behind the condition ran although the condition failed.
+IGNORED = {
+    "is no action of this webhook": [],
+    "is a log action": [_action(GATE, 1)],
+    "is disabled": [_action(GATE, 1, "conditions", disabled=True)],
+    "needs a lower order": [_action(GATE, 3, "conditions")],
+    "is queued, and only decides": [_action(GATE, 1, "conditions", queue=True)],
+    "has a condition itself": [_action(OTHER_GATE, 0, "conditions"), _action(GATE, 1, "conditions", condition=OTHER_GATE)],
+    "breaks, because": [_action(GATE, 1, "condition", parameters={**COMPARE, "operator": "regex"})],
+}
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("reason", IGNORED)
+async def test_a_condition_that_would_be_ignored_is_refused(reason: str) -> None:
+    gated = _action(GATED, 2)
+    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [*IGNORED[reason], gated]}))
+    created = respx.post(f"{BASE}/actions").mock(return_value=httpx.Response(201, json=gated))
+    updated = respx.put(f"{BASE}/actions/{GATED}").mock(return_value=httpx.Response(201, json=gated))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        with pytest.raises(ValidationError, match=reason):
+            await svc.create(TOKEN, type="log", parameters={"text": "x"}, order=2, condition=GATE)
+        with pytest.raises(ValidationError, match=reason):
+            await svc.update(TOKEN, GATED, condition=GATE)
+        assert not created.called and not updated.called
+        await svc.create(TOKEN, type="log", parameters={"text": "x"}, order=2)
+        await svc.update(TOKEN, GATED, condition="")  # takes the condition away
+    assert created.called and json.loads(updated.calls[0].request.content)["condition"] == ""
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_uuid_decides_between_a_condition_and_an_action_of_the_same_order() -> None:
+    """Live: actions of the same order are listed, and run, by uuid. That of a new one is not known before."""
+    saved = [_action(GATE, 2, "conditions"), _action(GATED, 2, "conditions")]
+    assert GATE < GATED
+    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": saved}))
+    updated = respx.put(f"{BASE}/actions/{GATED}").mock(return_value=httpx.Response(201, json=saved[1]))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        for refused in (svc.create(TOKEN, type="log", order=2, condition=GATE), svc.update(TOKEN, GATE, condition=GATED)):
+            with pytest.raises(ValidationError, match="needs a lower order"):
+                await refused
+        assert "ignored_conditions" not in (await svc.update(TOKEN, GATED, condition=GATE)).data
+    assert updated.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("type", ["condition", "conditions"])
+async def test_a_condition_that_works_is_accepted(type: str) -> None:
+    gate = _action(GATE, 1, type, parameters=COMPARE)
+    listing = respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [gate, _action(GATED, 2)]}))
+    created = respx.post(f"{BASE}/actions").mock(return_value=httpx.Response(201, json=_action("new", 2, condition=GATE)))
+    updated = respx.put(f"{BASE}/actions/{GATED}").mock(return_value=httpx.Response(201, json=_action(GATED, 2, condition=GATE)))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        results = [await svc.create(TOKEN, type="log", order=2, condition=GATE), await svc.update(TOKEN, GATED, condition=GATE)]
+        for works in ({"condition": OTHER_GATE}, {"queue": True, "delay": 3}):  # its own condition is unknown and ignored; both queued
+            listing.mock(return_value=httpx.Response(200, json={"data": [{**gate, **works}, _action(GATED, 2)]}))
+            results.append(await svc.update(TOKEN, GATED, condition=GATE, queue=True, delay=3))
+        for delay in (None, 2):
+            with pytest.raises(ValidationError, match="same delay"):
+                await svc.update(TOKEN, GATED, condition=GATE, queue=True, delay=delay)
+    assert GATED not in {**results[2].data["ignored_conditions"], **results[3].data.get("ignored_conditions", {})}
+    assert all(json.loads(route.calls[0].request.content)["condition"] == GATE for route in (created, updated))
+    assert not any("ignored_conditions" in result.data for result in results[:2])
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_broken_action_can_be_disabled_but_not_saved_with_new_parameters() -> None:
+    broken = _action(GATE, 1, "condition", parameters={**COMPARE, "operator": "regex"})
+    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [broken]}))
+    updated = respx.put(f"{BASE}/actions/{GATE}").mock(return_value=httpx.Response(201, json=broken))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        with pytest.raises(ValidationError, match="not 'ex'"):
+            await svc.update(TOKEN, GATE, parameters={"operator": "ex"})
+        with pytest.raises(ValidationError, match="not 'regex'"):
+            await svc.update(TOKEN, GATE, parameters={"value": "c"})
+        assert not updated.called
+        await svc.update(TOKEN, GATE, disabled=True)  # the way to get rid of it
+    assert updated.called
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_saved_actions_that_break_the_url_are_reported() -> None:
+    """Live: a URL with this action answers every request with a 500 and stores none."""
+    broken = _action(GATED, 1, "http", parameters={"url": "https://example.com/", "headers": {"X-A": "1"}})
+    listing = respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [broken, _action(GATE, 2)]}))
+    respx.put(f"{BASE}/actions/{GATED}").mock(return_value=httpx.Response(201, json=broken))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        found = await svc.list(TOKEN)
+        fixed = await svc.update(TOKEN, GATED, parameters={"headers": "X-A: 1"})
+        listing.mock(return_value=httpx.Response(200, json={"data": [{**broken, "disabled": True}]}))
+        off = await svc.list(TOKEN)
+    assert list(found.data["unusable_actions"]) == [GATED] and "headers as text" in found.data["unusable_actions"][GATED]
+    assert "500" in found.message and "unusable_actions" in found.message
+    assert "unusable_actions" not in fixed.data and "unusable_actions" not in off.data
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_taking_a_condition_away_says_which_actions_run_without_it() -> None:
+    """Live: they keep the id of the deleted or disabled condition, and run every time."""
+    saved = [_action(GATE, 1, "conditions"), _action(GATED, 2, condition=GATE)]
+    listing = respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": saved}))
+    respx.put(f"{BASE}/actions/{GATE}").mock(return_value=httpx.Response(201, json=saved[0]))
+    respx.delete(f"{BASE}/actions/{GATE}").mock(return_value=httpx.Response(200, json={}))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        fine = [await svc.list(TOKEN), await svc.update(TOKEN, GATE, name="renamed")]
+        broken = [
+            await svc.update(TOKEN, GATE, disabled=True),
+            await svc.update(TOKEN, GATE, order=5),
+            await svc.update(TOKEN, GATE, type="log", parameters={"text": "x"}),
+        ]
+        listing.mock(return_value=httpx.Response(200, json={"data": saved[1:]}))
+        broken += [await svc.delete(TOKEN, GATE), await svc.list(TOKEN)]
+        listing.mock(return_value=httpx.Response(200, json={"data": [{**saved[1], "disabled": True}]}))
+        fine.append(await svc.list(TOKEN))
+        listing.mock(return_value=httpx.Response(500))
+        fine.append(await svc.delete(TOKEN, GATE))  # deleted, also when the look at the others fails
+    assert not any("ignored_conditions" in result.data for result in fine)
+    reasons = [result.data["ignored_conditions"][GATED] for result in broken]
+    expected = ("is disabled", "needs a lower order", "is a log action", "is no action", "is no action")
+    assert all(want in reason and GATE in reason for want, reason in zip(expected, reasons, strict=True)), reasons
+    assert all(result.success and "ignored_conditions" in result.message for result in broken)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_test_in_place_of_an_unknown_action_is_refused() -> None:
+    """Live: webhook.site passed over the action_id and the given action, ran the saved ones and said success."""
+    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [_action(GATED, 1)]}))
+    tested = respx.post(f"{BASE}/test-action").mock(return_value=httpx.Response(200, json={"success": True, "result": {"output": {}}}))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        with pytest.raises(ValidationError, match=f"No custom action '{GATE}'"):
+            await svc.test(TOKEN, type="log", parameters={"text": "x"}, action_id=GATE)
+        assert not tested.called
+        await svc.test(TOKEN, type="log", parameters={"text": "x"}, action_id=GATED)
+    assert tested.calls[0].request.url.params["action_id"] == GATED
 
 
 @pytest.mark.asyncio

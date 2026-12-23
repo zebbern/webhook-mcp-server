@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ STATUS_TEXT = {
     "ok": "verified working",
     "runtime_error": "parameters accepted; fails only when the external host or resource is unreachable",
     "needs_provider": "needs a provider connected in the webhook.site Control Panel",
-    "server_error": "the API returned 500 for a minimal payload; pass every documented parameter",
+    "server_error": "the API returned 500, as the URL would for every request; run it with action='test' before you save it",
     "validation_error": "the API rejected the documented minimal payload",
 }
 
@@ -138,17 +139,118 @@ def variables_reference() -> dict[str, Any]:
     }
 
 
+# webhook.site saves parameters in any form. With most of the wrong ones the URL then answers every request with a 500 and
+# stores none of them, the others are passed over or fail each time. All that follows was seen live on 2026-12-23. Which
+# parameter is a text, a list or an object is right in the reference: /templates refuses all others, for every type.
+NUMBERS = {  # they must be numbers, and only for VARIABLE_NUMBERS a $variable$ is replaced
+    "http": ("retry.retries", "retry.delay"),
+    "rate_limit": ("period", "count"),
+    "set_variable": ("random.length", "random_number.from", "random_number.to"),
+    "webhook_get_requests": ("max",),
+}
+VARIABLE_NUMBERS = ("count", "random_number.from", "random_number.to")
+# An unknown operator breaks a condition or never matches, an unknown action never stops, an unknown mode means all.
+KNOWN_ONLY = {
+    "condition": ("operator", "action"),
+    "conditions": ("conditions.*.operator", "mode", "action"),
+    "set_variable": ("date.format",),
+    "text_map": ("operator",),
+}
+MODE_SETTINGS = ("multipart", "urlencoded", "random", "random_number", "date")  # they count in the mode of the same name
+NUMBER = re.compile(r"\s*-?\d+(\.\d+)?\s*")
+
+
+def _rows(value: Any) -> list[Any]:
+    """The rows of a list. PHP turns one with gaps into an object with number keys; anything else is no list of rows."""
+    if isinstance(value, dict) and all(key.isdigit() for key in value):
+        return list(value.values())
+    return value if isinstance(value, list) else [None]
+
+
+def _values(parameters: dict[str, Any], param: str) -> list[Any]:
+    """What is given for a parameter of the reference, None if nothing is. One with a * has a value per row."""
+    found: list[Any] = [parameters]
+    for key in param.split("."):
+        if key == "*":
+            found = [row for rows in found if rows is not None for row in _rows(rows)]
+        else:
+            found = [value.get(key) if isinstance(value, dict) else None for value in found]
+    return found
+
+
+def _need(name: str, param: str, value: Any) -> str | None:
+    """What a parameter has to be, None if the value fits."""
+    entry = all_types()[name]
+    spec = entry["params"][param]
+    if value is None:
+        if "*" in param and (spec["required"] or "required_if" in spec):
+            return "in every row"
+        return "to be set" if param == "provider_id" and spec.get("required_live") else None  # the API saves it without
+    if spec["type"] == "object":
+        return None if isinstance(value, dict) or value == [] else "as an object"
+    if spec["type"] == "array":
+        if any(other.startswith(f"{param}.*.") for other in entry["params"]):
+            return None if all(isinstance(row, dict) for row in _rows(value)) else "as a list of objects"
+        return None if isinstance(value, (list, dict)) else "as a list"
+    if param in NUMBERS.get(name, ()):
+        if NUMBER.fullmatch(str(value)) or (param in VARIABLE_NUMBERS and "$" in str(value)):
+            return None
+        return "as a number"
+    if isinstance(value, (list, dict)):
+        return {"int": "as a number", "number": "as a number", "bool": "as true or false"}.get(spec["type"], "as text")
+    if param in KNOWN_ONLY.get(name, ()) and value not in spec["in"] and (value != "" or spec["required"]):
+        others = all_types()["conditions"]["params"]["conditions.*.operator"]["in"]
+        hint = ". Type 'conditions' knows it" if (name, param) == ("condition", "operator") and value in others else ""
+        return f"to be one of {', '.join(spec['in'])}, not '{value}'{hint}"
+    return None
+
+
+def unusable(name: str, parameters: dict[str, Any]) -> str | None:
+    """Why webhook.site cannot use parameters that it would save all the same, None if it can."""
+    entry = all_types().get(name)
+    if entry is None:
+        return None  # newer than the reference
+    mode = parameters.get("mode")
+    for param, spec in entry["params"].items():
+        setting, _, field = param.partition(".")
+        if field and setting in MODE_SETTINGS and mode != setting:
+            continue
+        if field and setting == "retry" and not _values(parameters, "retry.enabled")[0]:
+            continue
+        for value in _values(parameters, param):
+            need = _need(name, param, value)
+            if need:
+                notes = f" ({'; '.join(spec['notes'])})" if spec.get("notes") else ""
+                return f"Custom action '{name}' needs {param} {need}{notes}"
+    if name == "set_variable" and mode == "random_number":
+        ends = [_values(parameters, f"random_number.{end}")[0] for end in ("from", "to")]
+        numbers = [float(end) for end in ends if NUMBER.fullmatch(str(end))]
+        if None in ends or numbers != sorted(numbers):
+            return "Custom action 'set_variable' needs random_number with from and to, the lower one first"
+    return None
+
+
+def require_usable(name: str, parameters: dict[str, Any]) -> None:
+    """Reject parameters that webhook.site would save but cannot use."""
+    reason = unusable(name, parameters)
+    if reason:
+        raise ValidationError(reason)
+
+
 def validate_action(name: str, parameters: dict[str, Any] | None, *, partial: bool = False) -> None:
-    """Reject unknown types and, unless partial, missing required parameters."""
+    """Reject unknown types and, unless partial, missing required and unusable parameters."""
     entry = _lookup(name)
     if partial or parameters is None:
         return
-    missing = [p for p in required_params(entry) if p not in parameters or parameters[p] in (None, "")]
+    # The API calls an empty text missing, except in a condition, which compares with it.
+    nothing = (None,) if name == "condition" else (None, "")
+    missing = [p for p in required_params(entry) if parameters.get(p) in nothing]
     if missing:
         raise ValidationError(
             f"Custom action '{name}' needs parameters: {', '.join(missing)}. "
             f"Call manage_custom_actions(action='types', type='{name}') for the reference."
         )
+    require_usable(name, parameters)
 
 
 def _lookup(name: str) -> dict[str, Any]:

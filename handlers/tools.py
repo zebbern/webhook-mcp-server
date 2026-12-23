@@ -995,6 +995,10 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
             if action == "list":
                 validate_page(page)
                 return svc.list_templates(page=page)
+            if action in ("create", "update"):
+                for item in actions or []:
+                    if item.get("type"):  # without one the API refuses the template
+                        action_types.validate_action(str(item["type"]), item.get("parameters"))
             if action == "create":
                 return svc.create_template(_require(name, "name", action), actions=actions, variables=variables)
             tid = _require_id(template_id, "template_id", action)

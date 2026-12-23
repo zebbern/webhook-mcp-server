@@ -10,13 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `get_request` shows what custom actions did for the request: what each one printed (`custom_action_output`) and which ones failed (`custom_action_errors`). `export_webhook_data(format="json")` has the same for every request, in full
+- Requests show the `note` that `update_request` set, also in the JSON export. Only the CSV export had it
+- `manage_custom_actions` reports saved actions that run even when their condition fails as `ignored_conditions`, for example after their condition was deleted or disabled
+- `manage_custom_actions` reports saved actions with parameters that webhook.site cannot use as `unusable_actions`. `send_requests` points there when a URL answers with a 500, where webhook.site only says to contact its support
 
 ### Fixed
 
 - `get_request` on a URL that does not exist or has expired is an error. It used to be a success with "No requests found", like for a URL that is still empty. The same answer came after the newest request was deleted, even with older ones left; now the newest of those is returned
 - `export_webhook_data(format="csv")` counts requests. A body with line breaks used to count once per line, so 15 requests were reported as 57
+- `send_requests` to a URL that does not exist or has expired is an error, and so is a request that a `rate_limit` action of the URL blocked. All of them used to be reported as sent
+- `manage_custom_actions` refuses a `condition` that webhook.site would ignore: an unknown id, an action that is no condition, or a condition that is disabled, breaks, comes too late or waits in another queue run. The action used to be saved and ran every time, which matters most for a `send_email` that only its condition keeps from answering itself
+- The reference for `condition` actions lists the 10 operators that work. It used to list 20, and with the other ten, such as `ex` and `true`, webhook.site breaks the condition, so what it guards runs every time
+- `manage_custom_actions` and `manage_templates` refuse parameters that webhook.site saves but cannot use. After most of them the URL answered every request with a 500 and stored none, for example after `headers` of an `http` action as an object, or a row of `conditions` without `value`. Others did nothing without a word: a guard with `"action": "halt"` never stopped anything, and `"mode": "any"` meant all
+- The reference for custom actions says which settings are an object and which a list, and that every row of `conditions` needs a `value`. Its example for `random_number` was a list, which breaks the URL
+- The reference says that `sftp_download`, `sftp_upload`, `ssh_run_command`, `dropbox_download_file` and `dropbox_get_link` need a provider, and that `webhook_get_requests` works. The first three are refused without a `provider_id`: webhook.site saves them, and then the URL answers every request with a 500 or the action fails each time
+- A `condition` action takes an empty `input` or `value`, to check whether something is empty. They were refused as missing
+- `manage_custom_actions(action="test")` with an unknown `action_id` is an error. webhook.site leaves out the given action then, runs the saved ones, and the result looked like a success
+- `update_request` with an unknown `request_id` says that this request was not found, instead of `Token "token" not found`
+- The CSV export says that `Array` under `custom_action_errors` does not mean that an action failed; webhook.site writes it for every request
 - Ids in upper case work in every tool. webhook.site finds next to nothing by them, and an action whose `condition` was given in upper case ran every time
 - The server tells clients its version, which was empty. Run from a source folder, it and `server_status` report the version of that code; `server_status` used to report the one of the last `pip install -e`
+- After `pip install -e .` the `webhook-mcp-server` command runs the `server.py` of the source folder. It used to run a copy from the day of the installation; install once more to get rid of it
+- `scripts/get_temp_email.py` runs without the package installed, and uses the code of its own source folder
 
 ## [3.0.1] - 2026-12-23
 

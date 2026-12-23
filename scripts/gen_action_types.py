@@ -65,51 +65,79 @@ DESCRIPTIONS = {
 
 PROVIDER_TYPES_NOTE = "Needs a provider connected in the webhook.site Control Panel (provider_id)."
 
-# Parameters the docs call optional but the live API insists on (seen 2026-09-03).
+# Parameters the docs call optional but the live API insists on (seen 2026-09-03, provider_id on 2026-12-23).
 LIVE_REQUIRED = {
     ("condition", "value"): "test-action returned 500 without it",
     ("condition", "input"): "without it the API compares the request body, not what you meant",
     ("microsoft_drive_download", "variable_name"): "API answered 'Missing parameter: variable_name'",
     ("text_map", "default"): "API answered 'Missing parameter: default' for an empty string",
+    ("sftp_download", "provider_id"): "without it the URL answers every request with a 500",
+    ("sftp_upload", "provider_id"): "without it the URL answers every request with a 500",
+    ("ssh_run_command", "provider_id"): "the action failed without it: 'Missing provider ID'",
 }
 
 # Parameter values and parameters missing from the API reference. Sources: the
 # webhook.site frontend bundle (operator/mode maps, default parameter shapes)
 # and live test-action runs on 2026-09-03.
-CONDITION_OPERATORS = ["eq", "neq", "sw", "ew", "ct", "nct", "gt", "gte", "lt", "lte",
-                       "ex", "false", "true", "num", "int", "float", "json", "email", "domain", "url"]
-CONDITIONS_OPERATORS = CONDITION_OPERATORS + ["nex", "null", "nnull", "regex"]
-OPERATOR_MEANINGS = ("eq is equal to, neq is not equal to, sw starts with, ew ends with, ct contains, nct does not "
-                     "contain, gt/gte/lt/lte compare numbers, ex variable exists, nex variable missing, true/false, "
-                     "null/nnull, num/int/float, json, email, domain, url, regex matches a /delimited/ PCRE pattern "
-                     "(value ignored for ex..url)")
+COMPARISONS = ["eq", "neq", "sw", "ew", "ct", "nct", "gt", "gte", "lt", "lte"]
+CONDITIONS_OPERATORS = COMPARISONS + ["ex", "false", "true", "num", "int", "float", "json", "email", "domain", "url",
+                                      "nex", "null", "nnull", "regex"]
+COMPARISON_MEANINGS = ("eq is equal to, neq is not equal to, sw starts with, ew ends with, ct contains, nct does not "
+                       "contain, gt/gte/lt/lte compare numbers")
+NO_VARIABLE = "A $variable$ is not replaced here"
+HEADER_LINES = "One 'Name: value' per line"
 LIVE_ADDITIONS: dict[str, dict] = {
     "set_variable": {
         "params": {
             "mode": {"in": ["text", "random", "random_number", "date", "math"],
                      "notes": ["math evaluates `value` (+ - * / % ^, round(), min(), if(a > b, x, y) ...): '1 + 2' set 3 live",
                                "random_number needs random_number.from/to; the API reference omits both modes"]},
-            "random_number": {"required": False, "type": "array", "notes": ["[{\"from\": 1, \"to\": 10}] for mode random_number"]},
-            "random_number.*.from": {"required": False, "type": "int"},
-            "random_number.*.to": {"required": False, "type": "int"},
+            "random.length": {"notes": [NO_VARIABLE]},
+            "date.format": {"notes": ["Any other gives iso8601"]},
+            "date.user_format": {"notes": ["Had no effect live on 2026-12-23: format user gave iso8601"]},
+            "random_number": {"required": False, "type": "object", "notes": ["{\"from\": 1, \"to\": 10} for mode random_number"]},
+            "random_number.from": {"required": False, "type": "int"},
+            "random_number.to": {"required": False, "type": "int"},
         },
     },
+    "http": {
+        "params": {
+            "headers": {"notes": [HEADER_LINES]},
+            "multipart.*.name": {"required_if": "mode,multipart"},
+            "multipart.*.content": {"required_if": "mode,multipart", "notes": ["The action fails on an empty one"]},
+            "retry.retries": {"notes": [NO_VARIABLE]},
+            "retry.delay": {"notes": [NO_VARIABLE]},
+        },
+    },
+    "webhook_get_requests": {"params": {"max": {"notes": [NO_VARIABLE]}}},
+    "rabbitmq_get": {"note": "While its host cannot be reached, the URL answers every request with a 500 and stores none (live)."},
     "condition": {
-        "note": "Single condition; only these 20 operators (regex, nex, null, nnull answer 'Unknown operator' here). "
-                "Prefer `conditions`, which supports them all. " + OPERATOR_MEANINGS,
+        "params": {"operator": {"in": COMPARISONS}},  # the docs name 20, the other ten broke live on 2026-12-23
+        "note": "Single condition; it breaks with 'Unknown operator' on the other operators in webhook.site's docs. "
+                "Prefer `conditions`, which knows them all. " + COMPARISON_MEANINGS,
     },
     "conditions": {
         "params": {
             "conditions.*.input": {"required": True, "type": "string", "notes": ["Variables are replaced in input and value"]},
             "conditions.*.operator": {"required": True, "type": "string", "in": CONDITIONS_OPERATORS},
-            "conditions.*.value": {"required": False, "type": "string", "notes": ["regex values need delimiters: /^[a-z]+$/"]},
+            "conditions.*.value": {"required": True, "type": "string", "notes": [
+                "regex values need delimiters: /^[a-z]+$/", "\"\" for an operator that does not use it"]},
         },
         "note": "action noop keeps the result for other actions' `condition` link; stop halts when matched; "
-                "continue halts when NOT matched. " + OPERATOR_MEANINGS,
+                "continue halts when NOT matched. " + COMPARISON_MEANINGS + ", ex variable exists, nex variable missing, "
+                "num/int/float, json, email, domain, url, regex matches a /delimited/ PCRE pattern. true/false test the "
+                "value of a $variable$: 0, empty and JSON false are false, plain text and unknown variables are true. "
+                "null/nnull test for JSON null; nnull wants the variable name without $. Only the comparisons and regex use `value`.",
     },
     "text_map": {
-        "params": {"operator": {"in": ["eq", "neq", "sw", "ew", "ct", "nct", "gt", "gte", "lt", "lte"],
-                                "notes": ["Compared against each mapping's `from`; ew/ct matched live, spelled-out names do not"]}},
+        "params": {"operator": {"in": COMPARISONS,
+                                "notes": ["Compared against each mapping's `from`; ew/ct matched live, spelled-out names do not"]},
+                   "mappings.*.from": {"required": True, "type": "string"},
+                   "mappings.*.to": {"required": False, "type": "string"}},
+    },
+    "text_replace": {
+        "params": {"replacements.*.from": {"required": True, "type": "string"},
+                   "replacements.*.to": {"required": True, "type": "string", "notes": ["\"\" removes the text"]}},
     },
     "database": {
         "params": {
@@ -125,13 +153,23 @@ LIVE_ADDITIONS: dict[str, dict] = {
         "note": "type whdb queries a Webhook.site Database (no host/credentials needed); the others need your own server.",
     },
     "send_request": {"note": "Legacy: the editor no longer offers it; the API still creates it. Use `http`."},
-    "modify_response": {"note": "The editor does not allow queue=true here (a queued run cannot change the response)."},
+    "modify_response": {
+        "params": {"headers": {"notes": [HEADER_LINES]}, "status": {"notes": ["Without a number in front it is the default status"]}},
+        "note": "The editor does not allow queue=true here (a queued run cannot change the response).",
+    },
     "dont_save": {"note": "The editor does not allow queue=true here."},
-    "rate_limit": {"note": "The editor does not allow queue=true here. Blocked requests get 429 and are not saved."},
+    "rate_limit": {
+        "params": {"period": {"notes": ["In seconds", NO_VARIABLE]}},
+        "note": "The editor does not allow queue=true here. Blocked requests get 429 and are not saved.",
+    },
 }
 
 
 def apply_live_additions(types: dict) -> None:
+    if "set_variable" in types:
+        # The docs write random.*.length, but it is one object: webhook.site itself calls it random.length.
+        settings = types["set_variable"]["params"]
+        types["set_variable"]["params"] = {param.replace(".*.", "."): spec for param, spec in settings.items()}
     for name, extra in LIVE_ADDITIONS.items():
         entry = types.setdefault(name, {"params": {}, "description": ""})
         if extra.get("note"):
@@ -143,6 +181,11 @@ def apply_live_additions(types: dict) -> None:
                     spec["notes"] = list(dict.fromkeys(spec.get("notes", []) + value))
                 else:
                     spec[key] = value
+    for entry in types.values():
+        for param in entry["params"]:
+            parent, _, field = param.rpartition(".")
+            if parent in entry["params"] and field != "*" and not parent.endswith("*"):
+                entry["params"][parent]["type"] = "object"  # the docs call both a list and an object an array
 
 
 # Types the product docs describe but the API reference page omits; verified live.

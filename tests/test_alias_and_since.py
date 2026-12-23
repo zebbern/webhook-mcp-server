@@ -143,6 +143,8 @@ async def test_a_token_in_upper_case_is_used_in_lower_case() -> None:
 )
 async def test_other_ids_in_upper_case_are_sent_in_lower_case(tool: str, args: dict) -> None:
     """Live: a request, file or action is not found by such an id, and a condition is passed over without a word."""
+    saved = {"uuid": OTHER_ID, "type": "conditions", "order": 0, "disabled": False, "queue": False, "delay": 0, "condition": None}
+    respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}/actions").mock(return_value=httpx.Response(200, json={"data": [saved]}))
     respx.route(url__startswith=WEBHOOK_SITE_API).mock(return_value=httpx.Response(200, json={}))  # only what is sent counts
     await _run(tool, {"webhook_token": TOKEN, **args})
     sent = " ".join(str(call.request.url) + call.request.content.decode() for call in respx.calls)

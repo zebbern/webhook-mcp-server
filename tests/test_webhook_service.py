@@ -100,28 +100,6 @@ async def test_update_webhook():
         await service.delete(token)
 
 
-@pytest.mark.live
-@pytest.mark.asyncio
-async def test_send_data():
-    """Test sending data to a webhook."""
-    async with live_client() as client:
-        service = WebhookService(client)
-        
-        # Create a webhook first
-        create_result = await service.create()
-        token = create_result.data["token"]
-        
-        # Send data
-        result = await service.send_data(
-            webhook_token=token,
-            data={"event": "test", "value": 42},
-        )
-        
-        assert result.success is True
-        assert result.data["status_code"] == 200
-        assert result.data["data_sent"]["event"] == "test"
-
-
 def test_build_webhook_urls():
     """Every address variant derives from the token (alias only changes url)."""
     from services.webhook_service import build_webhook_urls

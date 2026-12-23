@@ -155,6 +155,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(empty.get("request", "missing") is None, "get_request on a URL that got nothing yet", empty.get("message", ""))
             unknown = await c.call("get_request", expect_success=False, webhook_token=str(uuid.uuid4()))
             c.expect("not found" in unknown.get("message", ""), "get_request on a URL that does not exist is an error", unknown.get("message", ""))
+            nowhere = await c.call("send_requests", expect_success=False, webhook_token=str(uuid.uuid4()), data={"event": "lost"})
+            c.expect("Sent 0/1" in nowhere.get("message", "") and "not found" in nowhere["message"], "send_requests to a URL that does not exist is an error", nowhere.get("message", ""))
             await c.call("send_requests", webhook_token=token_a, data={"event": "one", "link": "https://example.com/verify?token=abc&u=1"}, headers={"X-Check": "1"})
             multi = await c.call("send_requests", webhook_token=token_a, payloads=[{"n": 1}, {"n": 2}], method="PUT", delay_ms=100)
             c.expect(multi.get("success_count") == 2, "send_requests PUT x2", str(multi.get("results", ""))[:80])
@@ -187,7 +189,14 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
 
             links = await c.call("extract_links_from_request", webhook_token=token_a, request_id=None)
             noted = await c.call("update_request", webhook_token=token_a, request_id=file_req["uuid"], note="checked by live_tool_check")
-            c.expect(noted.get("note") == "checked by live_tool_check", "update_request stored the note", noted.get("note_path", ""))
+            for _ in range(5):  # webhook.site shows a new note after about a second
+                await asyncio.sleep(1)
+                shown = (await c.call("get_request", webhook_token=token_a, request_id=file_req["uuid"])).get("request") or {}
+                if shown.get("note"):
+                    break
+            c.expect(shown.get("note") == "checked by live_tool_check", "get_request shows the note of update_request", noted.get("note_path", ""))
+            no_request = await c.call("update_request", expect_success=False, webhook_token=token_a, request_id=str(uuid.uuid4()), note="lost")
+            c.expect('(Request "' in no_request.get("message", ""), "a note on an unknown request says which one", no_request.get("message", "")[-90:])
 
             # dynamic response: token listens 5s, we answer the pending request (no socket listener attached)
             await c.call("configure_webhook", webhook_token=token_a, listen=5)
@@ -249,6 +258,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             await c.call("manage_custom_actions", webhook_token=token_a, action="delete", action_id=kept_id)
             regex_cond = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="conditions", parameters={"conditions": [{"input": "abc123", "operator": "regex", "value": "/^[a-z]+\\d+$/"}], "mode": "all", "action": "noop"}, request_id=file_req["uuid"])
             c.expect("1 of 1 conditions matched" in json.dumps(regex_cond.get("result", {})), "conditions action accepts the regex operator", json.dumps(regex_cond.get("result", {}))[:80])
+            empty_cond = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="condition", parameters={"input": "", "operator": "eq", "value": "", "action": "noop"}, request_id=file_req["uuid"])
+            c.expect("evaluated to YES" in json.dumps(empty_cond.get("result", {})), "condition compares with an empty text", json.dumps(empty_cond.get("result", {}))[:120])
             math_var = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="set_variable", parameters={"name": "m", "value": "round(1 + 2.5, 0)", "mode": "math"}, request_id=file_req["uuid"])
             c.expect('set to \\"4\\"' in json.dumps(math_var.get("result", {})), "set_variable math mode evaluates the expression", json.dumps(math_var.get("result", {}))[:80])
             script_ref = await c.call("manage_custom_actions", action="script_reference", search="json")
@@ -335,6 +346,9 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 await asyncio.sleep(2)
                 stored = await c.call("get_webhook_requests", webhook_token=quiet["token"])
                 c.expect(stored.get("total_requests") == 0, "request_limit=0 stores nothing", f"{stored.get('total_requests')} stored")
+                await c.call("manage_custom_actions", webhook_token=quiet["token"], action="create", type="rate_limit", order=1, parameters={"period": 60, "count": 1})
+                limited = await c.call("send_requests", expect_success=False, webhook_token=quiet["token"], payloads=[{"n": 1}, {"n": 2}])
+                c.expect("Sent 1/2" in limited.get("message", "") and "rate limited" in limited["message"], "send_requests says when a rate_limit action blocked a request", limited.get("message", ""))
             await c.call("configure_webhook", webhook_token=token_a, actions=False)
             await c.call("send_requests", webhook_token=token_a, data={"actions": "off"})
             await asyncio.sleep(2)
@@ -351,6 +365,56 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             failed = (await c.call("get_request", webhook_token=token_b)).get("request") or {}
             printed = failed.get("custom_action_output", {}).get(broken_id, "")
             c.expect(failed.get("custom_action_errors") == [broken_id] and printed.startswith("before\nCannot use operator"), "get_request shows what a custom action printed and why it failed", repr(printed))
+
+            # webhook.site stores a condition it will not look at, and the action behind it then runs every time.
+            async def printed_by(action_id: str) -> str | None:
+                await c.call("send_requests", webhook_token=token_b, data={"for": "the condition"})
+                await asyncio.sleep(2)
+                answer = await c.call("get_request", webhook_token=token_b)
+                return ((answer.get("request") or {}).get("custom_action_output") or {}).get(action_id)
+
+            fails = {"conditions": [{"input": "a", "operator": "eq", "value": "b"}], "mode": "all", "action": "noop"}
+            gate = await c.call("manage_custom_actions", webhook_token=token_b, action="create", type="conditions", order=2, parameters=fails)
+            gate_id = gate.get("action", {}).get("uuid", "")
+            gated = await c.call("manage_custom_actions", webhook_token=token_b, action="create", type="log", order=3, parameters={"text": "ran"}, condition=gate_id.upper())
+            gated_id = gated.get("action", {}).get("uuid", "")
+            refusals = [
+                (await c.call("manage_custom_actions", expect_success=False, webhook_token=token_b, action="create", type="log", order=order, parameters={"text": "x"}, condition=condition)).get("message", "")
+                for order, condition in ((2, gate_id), (4, broken_id), (4, str(uuid.uuid4())))
+            ]
+            unusable = [
+                (await c.call("manage_custom_actions", expect_success=False, webhook_token=token_b, action="test", type=type_, parameters=parameters)).get("message", "")
+                for type_, parameters in (
+                    ("condition", {"input": "$request.method$", "operator": "ex", "value": "x", "action": "stop"}),
+                    ("conditions", {**fails, "mode": "any"}),
+                    ("http", {"url": "https://example.com/", "headers": {"X-A": "1"}}),
+                )
+            ]
+            c.expect("not 'ex'" in unusable[0] and "not 'any'" in unusable[1] and "headers as text" in unusable[2], "parameters webhook.site saves but cannot use are refused", " | ".join(unusable)[:200])
+            wanted = ("needs a lower order", "is a script action", "is no action of this webhook")
+            c.expect(all(why in message for why, message in zip(wanted, refusals, strict=True)), "a condition webhook.site would ignore is refused", " | ".join(refusals)[:200])
+            held = await printed_by(gated_id)
+            disabled = await c.call("manage_custom_actions", webhook_token=token_b, action="update", action_id=gate_id, disabled=True)
+            unheld = await printed_by(gated_id)
+            removed = await c.call("manage_custom_actions", webhook_token=token_b, action="delete", action_id=gate_id)
+            left = await printed_by(gated_id)
+            c.expect(held == "Skipped action due to condition" and unheld == left == "ran", "an action runs every time once its condition is disabled or deleted", f"{held!r}, {unheld!r}, {left!r}")
+            told = [answer.get("ignored_conditions", {}).get(gated_id, "") for answer in (gated, disabled, removed)]
+            c.expect(not told[0] and "is disabled" in told[1] and "is no action" in told[2], "the update and the delete say so", str(told))
+            in_place = await c.call("manage_custom_actions", webhook_token=token_b, action="test", type="log", parameters={"text": "in its place"}, action_id=gated_id)
+            output = in_place.get("result", {}).get("output", {})
+            c.expect(output.get(gated_id) == ["in its place"], "test runs the given action in place of the saved one", str(output)[:120])
+            misplaced = await c.call("manage_custom_actions", expect_success=False, webhook_token=token_b, action="test", type="log", parameters={"text": "x"}, action_id=gate_id)
+            c.expect("No custom action" in misplaced.get("message", ""), "test in place of an unknown action is refused", misplaced.get("message", ""))
+
+            # The tools refuse to save such an action, so it goes to the API directly: a row without `value`.
+            row = {"input": "$request.query.x$", "operator": "ex"}
+            saved = httpx.post(f"{SITE}/token/{token_b}/actions", headers={"Api-Key": api_key, "Accept": "application/json"}, json={"type": "conditions", "order": 9, "parameters": {"conditions": [row], "mode": "all", "action": "noop"}}, timeout=30).json()["uuid"]
+            lost = await c.call("send_requests", expect_success=False, webhook_token=token_b, data={"for": "a broken action"})
+            listed = await c.call("manage_custom_actions", webhook_token=token_b, action="list")
+            c.expect("failed: 500" in lost.get("message", "") and "conditions.*.value in every row" in listed.get("unusable_actions", {}).get(saved, ""), "an action with unusable parameters breaks the URL, and the list names it", f"{lost.get('message', '')[-150:]} | {listed.get('unusable_actions')}"[:400])
+            repaired = await c.call("manage_custom_actions", webhook_token=token_b, action="update", action_id=saved, parameters={"conditions": [{**row, "value": ""}]})
+            c.expect("unusable_actions" not in repaired and (await c.call("send_requests", webhook_token=token_b, data={"for": "the repaired action"})).get("success") is True, "with the parameters corrected the URL takes requests again", repaired.get("message", ""))
             aged = await c.call("delete_all_requests", webhook_token=token_a, date_to="now-7d")
             c.expect(aged.get("success") is True, "delete_all_requests with a date expression", aged.get("message", "")[:60])
 
@@ -371,8 +435,11 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(exported.get("request_count", 0) >= 6 and any(r.get("html_content") for r in exported.get("requests", [])), "export_webhook_data json includes html", f"{exported.get('request_count')} rows")
             printed = [r["custom_action_output"] for r in exported.get("requests", []) if r.get("custom_action_output")]
             c.expect(bool(printed), "export_webhook_data json includes custom action output", f"{len(printed)} requests, {str(printed[:1])[:80]}")
+            c.expect("checked by live_tool_check" in [r.get("note") for r in exported.get("requests", [])], "export_webhook_data json includes notes", "")
             csv = await c.call("export_webhook_data", webhook_token=token_a, format="csv")
             c.expect(csv.get("csv", "").startswith("uuid,") and csv.get("request_count") == exported.get("request_count"), "export_webhook_data csv counts the same requests", f"{csv.get('request_count')} rows, {csv.get('csv', '').count(chr(10))} lines")
+            failed_ids = [r.get("custom_action_errors") for r in exported.get("requests", [])]
+            c.expect("format=json" in csv.get("custom_action_errors_note", "") and not any(failed_ids), "export_webhook_data csv says that Array is no error", f"json: {failed_ids}"[:120])
             # The export endpoint allows 3 calls a minute; the 4th must fail with a clear wait, not hang.
             limited = None
             for _ in range(3):
@@ -390,6 +457,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 vars_ = await c.call("manage_global_variables", action="list", search="mcp_live_check")
                 c.expect(any(v.get("id") == var_id and v.get("value") == "2" for v in vars_.get("variables", [])), "manage_global_variables list reflects update", "")
 
+            bad_tpl = await c.call("manage_templates", expect_success=False, action="create", name=f"mcp-check-{token_a[:6]}", actions=[{"type": "conditions", "order": 1, "parameters": {"conditions": [row], "mode": "all", "action": "noop"}}])
+            c.expect("in every row" in bad_tpl.get("message", ""), "manage_templates refuses actions with unusable parameters", bad_tpl.get("message", ""))
             tpl = await c.call("manage_templates", action="create", name=f"mcp-check-{token_a[:6]}", actions=[{"type": "log", "order": 1, "parameters": {"text": "tpl"}}], variables=[{"name": "example", "value": "1"}])
             tpl_id = tpl.get("template", {}).get("id")
             if tpl_id:

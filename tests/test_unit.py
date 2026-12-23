@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -37,6 +41,27 @@ def test_invalid_webhook_token_rejected() -> None:
     with pytest.raises(ValidationError):
         validate_webhook_token("")
     validate_webhook_token(TOKEN)
+
+
+SCRIPTS = Path(__file__).parent.parent / "scripts"
+
+
+@pytest.mark.parametrize("script", [p.name for p in sorted(SCRIPTS.glob("*.py")) if "\nfrom services" in p.read_text(encoding="utf-8")])
+def test_scripts_use_the_code_beside_them(script: str, tmp_path: Path) -> None:
+    """Not an installed copy: pip install -e points to one checkout, also for the scripts of another worktree."""
+    for package in ("models", "services", "utils"):
+        (tmp_path / package).mkdir()
+        (tmp_path / package / "__init__.py").write_text("raise ImportError('this is the installed copy')", encoding="utf-8")
+    load = f"import runpy; runpy.run_path({str(SCRIPTS / script)!r})"
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    done = subprocess.run([sys.executable, "-c", load], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-500:]
+
+
+def test_an_editable_install_copies_no_code() -> None:
+    """hatchling copies force-included files, so after an edit the installed command still ran the old server.py."""
+    pyproject = (SCRIPTS.parent / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"server.py"' in pyproject and "[tool.hatch.build.targets.wheel.force-include]" not in pyproject
 
 
 def test_ssrf_payloads_are_split() -> None:

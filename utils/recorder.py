@@ -104,13 +104,14 @@ def sanitize(value: Any) -> Any:
         is_user, is_team = "user_type_id" in value, "subscribed" in value
         out: dict[str, Any] = {}
         for key, item in value.items():
+            group, dot, field = key.rpartition(".")  # a custom action makes variables such as req.0.city
             if key == "name" and isinstance(item, str) and (is_user or "email" in value):
                 out[key] = "Recorded User"
             elif key == "email" and is_user and isinstance(item, str) and "@" in item:
                 out[key] = re.sub(".+", _fake_email, item)  # the whole of it: _EMAIL stops at an umlaut
-            elif key in _STAND_INS and not isinstance(item, (dict, list)) and (key != "region" or "country" in value):
+            elif field in _STAND_INS and not isinstance(item, (dict, list)) and (field != "region" or f"{group}{dot}country" in value):
                 # The region of an S3 action is a setting, not a place.
-                out[key] = _STAND_INS[key] if item or key == "two_factor_enabled" else item
+                out[key] = _STAND_INS[field] if item or field == "two_factor_enabled" else item
             elif key == "id" and (is_user or is_team):
                 out[key] = _STAND_INS["user_id" if is_user else "team_id"]
             elif key.endswith("_at") and item and (is_user or is_team):
@@ -237,7 +238,7 @@ class Recorder:
 
 
 # Response headers that change behaviour and therefore must survive a replay.
-REPLAYED_HEADERS = ("date", "location", "retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset")
+REPLAYED_HEADERS = ("date", "location", "retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "x-request-id")
 
 
 _recorder: Recorder | None = None
