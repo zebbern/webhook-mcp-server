@@ -272,7 +272,7 @@ async def test_wait_for_request_times_out_and_return_existing_short_circuits() -
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_an_announced_email_that_cannot_be_read_yet_is_found_by_the_polls(fast_waits: None) -> None:
+async def test_an_announced_email_that_the_list_shows_first_is_not_waited_for_any_longer(fast_waits: None) -> None:
     events = [_event("web", 1)]
     respx.get(f"{BASE}/requests").mock(side_effect=_inbox(events))
     lookup = respx.get(f"{BASE}/request/email2").mock(return_value=httpx.Response(404, json={}))
@@ -288,7 +288,7 @@ async def test_an_announced_email_that_cannot_be_read_yet_is_found_by_the_polls(
         result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=2)
         await task
     assert result.success is True and result.data["email"]["uuid"] == "email2"
-    assert result.data["source"] == "poll" and lookup.called
+    assert result.data["source"] == "socket" and lookup.called
 
 
 @pytest.mark.asyncio
@@ -457,6 +457,60 @@ async def test_a_wait_can_start_while_the_list_is_rate_limited(fast_waits: None,
     assert time.perf_counter() - start < 3.0
     # The list is left alone until the limit has passed.
     assert listing.call_count >= 2 if retry_after == 1 else listing.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_outage_of_the_list_is_not_asked_about_all_the_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three failures end a wait. With a socket they are far apart, so a short outage does not."""
+    from services import request_service
+
+    monkeypatch.setattr(request_service, "POLL_INTERVAL_SECONDS", 0.05)
+    listing = respx.get(f"{BASE}/requests").mock(
+        side_effect=lambda _: httpx.Response(502, text="Bad Gateway") if listing.call_count == 1 else httpx.Response(200, json={"data": []})
+    )
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=3)
+    assert result.data.get("timeout") is True and listing.call_count == 3  # at the start, the failed one, at the end
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_without_a_socket_what_came_at_the_very_end_is_found(fast_waits: None) -> None:
+    events: list[dict[str, Any]] = []
+    respx.get(f"{BASE}/requests").mock(side_effect=_inbox(events))
+
+    async def deliver() -> None:
+        await asyncio.sleep(1.6)  # the list shows it up to 1.5 s after it came in
+        events.append(_event("email", 2))
+
+    async with WebhookHttpClient() as client:
+        task = asyncio.create_task(deliver())
+        result = await RequestService(client, socket_factory=_factory(fail_connect=True)).wait_for_email(TOKEN, timeout_seconds=1)
+        await task
+    assert result.success is True and result.data["email"]["uuid"] == "email2" and result.data["source"] == "poll"
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("already_there", [True, False])
+async def test_return_existing_starts_during_a_rate_limit_too(fast_waits: None, already_there: bool) -> None:
+    listing = respx.get(f"{BASE}/requests").mock(
+        side_effect=lambda request: _inbox([_event("email", 1)])(request) if listing.call_count else _rate_limited(1 if already_there else 38)
+    )
+    respx.get(f"{BASE}/request/email2").mock(return_value=httpx.Response(200, json=_event("email", 2)))
+
+    async def deliver() -> None:
+        await _subscribed()
+        if not already_there:
+            _announce("email2")
+
+    async with WebhookHttpClient() as client:
+        task = asyncio.create_task(deliver())
+        service = RequestService(client, socket_factory=_factory())
+        result = await service.wait_for_email(TOKEN, timeout_seconds=4, return_existing=True)
+        await task
+    assert result.success is True and result.data["email"]["uuid"] == ("email1" if already_there else "email2")
 
 
 @pytest.mark.asyncio

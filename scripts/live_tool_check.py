@@ -261,7 +261,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             )
 
             async def trigger() -> None:
-                await asyncio.sleep(1)
+                await asyncio.sleep(6)  # after the first look at the list, which could find it too
                 await c.call("send_requests", expect_success=None, webhook_token=token_a, data={"trigger": "mail"})
 
             task = asyncio.create_task(trigger())
@@ -293,7 +293,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
 
             # --- wait_for_request over the socket --------------------------------
             async def fire() -> None:
-                await asyncio.sleep(3)  # the socket has connected by then
+                await asyncio.sleep(6)
                 await c.call("send_requests", expect_success=None, webhook_token=token_a, data={"ping": time.time()})
 
             task = asyncio.create_task(fire())
@@ -451,12 +451,13 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             typo = await session.call_tool("delete_all_requests", {"webhook_token": token_a, "typ": "dns"})
             by_type = await c.call("delete_all_requests", webhook_token=token_a, request_type="dns")
             c.expect(typo.is_error is True and by_type.get("matched", 0) >= 1, "an unknown argument is refused and deletes nothing", f"{typo.content[0].text[:80]} matched={by_type.get('matched')}")
-            blank = await c.call("delete_request", expect_success=False, webhook_token=token_a, request_id=" ")
+            no_id = [await c.call("delete_request", expect_success=False, webhook_token=token_a, request_id=wrong) for wrong in (" ", "#3")]
             await asyncio.sleep(2)
             dns_left = await c.call("search_requests", webhook_token=token_a, request_type="dns")
             web_left = await c.call("search_requests", webhook_token=token_a, request_type="web")
             c.expect(dns_left.get("total_found") == 0 and web_left.get("total_found", 0) > 2, "delete_all_requests by type leaves the other types", f"dns={dns_left.get('total_found')} web={web_left.get('total_found')}")
-            c.expect("blank" in blank.get("message", "") and web_left.get("total_found", 0) > 2, "a blank request_id deletes nothing", blank.get("message", "")[:80])
+            refused = all("nothing was sent" in answer.get("message", "") for answer in no_id)
+            c.expect(refused and web_left.get("total_found", 0) > 2, "a request_id that is not an id deletes nothing", no_id[1].get("message", "")[:80])
             await c.call("delete_request", webhook_token=token_a, request_id=file_req["uuid"])
             bulk = await c.call("delete_all_requests", webhook_token=token_a, query="method:PUT")
             await asyncio.sleep(1)

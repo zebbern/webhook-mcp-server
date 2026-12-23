@@ -122,7 +122,7 @@ async def test_wait_for_request_arrives_over_socket(client: WebhookHttpClient, t
     requests = RequestService(client)
 
     async def fire() -> None:
-        await asyncio.sleep(1)
+        await asyncio.sleep(6)  # after the first look at the list, which could find it too, and long before the next
         await requests.send_multiple(token, payloads=[{"ping": 1}])
 
     task = asyncio.create_task(fire())

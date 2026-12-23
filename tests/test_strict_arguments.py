@@ -74,18 +74,21 @@ async def test_n8n_can_still_delete() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_a_blank_id_sends_nothing() -> None:
-    """Live: DELETE /token/{token}/request/ answers {"status": true} and deletes every request."""
+async def test_what_is_not_an_id_sends_nothing() -> None:
+    """Live: DELETE /token/{token}/request/ answers {"status": true} and deletes every request.
+
+    httpx sends the same for "#3" and "?", and ".." or its encoded form names the URL itself.
+    """
     async with Client(server.mcp) as client:
-        for blank in ("", " ", ".", ".."):
+        for wrong in ("", " ", ".", "..", "#3", "?", "?id=3", "a/..", "%2e%2e", "a b", "\\"):
             for tool, arguments in (
-                ("delete_request", {"request_id": blank}),
-                ("update_request", {"request_id": blank, "note": "x"}),
-                ("download_request_file", {"request_id": blank, "file_id": "f"}),
-                ("manage_custom_actions", {"action": "delete", "action_id": blank}),
+                ("delete_request", {"request_id": wrong}),
+                ("update_request", {"request_id": wrong, "note": "x"}),
+                ("download_request_file", {"request_id": wrong, "file_id": "f"}),
+                ("manage_custom_actions", {"action": "delete", "action_id": wrong}),
             ):
                 result = await client.call_tool(tool, {"webhook_token": TOKEN, **arguments})
-                assert "An id in this call is blank, nothing was sent" in result.content[0].text, (tool, blank)
+                assert "is not a valid id, nothing was sent" in result.content[0].text, (tool, wrong)
     assert not respx.calls
 
 

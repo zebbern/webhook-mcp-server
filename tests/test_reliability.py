@@ -49,6 +49,16 @@ async def test_short_rate_limit_is_waited_out_and_retried(monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_a_page_instead_of_json_is_an_api_error() -> None:
+    """The callers handle WebhookApiError: a wait goes on, a clean-up is finished."""
+    respx.get(BASE).mock(return_value=httpx.Response(200, html="<html>Maintenance</html>"))
+    async with WebhookHttpClient() as client:
+        with pytest.raises(WebhookApiError, match="was not answered with JSON"):
+            await client.get(f"/token/{TOKEN}")
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_long_rate_limit_surfaces_the_wait_instead_of_hanging() -> None:
     respx.get(f"{BASE}/requests/export").mock(return_value=httpx.Response(**RATE_LIMITED))
     async with WebhookHttpClient() as client:

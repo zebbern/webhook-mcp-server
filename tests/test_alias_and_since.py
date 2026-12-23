@@ -205,6 +205,7 @@ class _Busy:
         self.now = 0.4  # seconds after `start`
         self.captures = captures  # name, when it was made, when it is visible
         self.asked: list[float] = []
+        self.fails: set[int] = set()  # which calls of the list fail
         monkeypatch.setattr("services.request_service.asyncio.sleep", self._sleep)
         respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}/requests").mock(side_effect=self._list)
 
@@ -213,6 +214,8 @@ class _Busy:
 
     def _list(self, request: httpx.Request) -> httpx.Response:
         self.asked.append(self.now)
+        if len(self.asked) in self.fails:
+            return httpx.Response(502, text="Bad Gateway")
         params = request.url.params
         rows = [
             {"uuid": name, "sorting": int((self.start + made) * 1_000_000), "type": "web", "method": "POST"}
@@ -240,6 +243,24 @@ async def test_a_cursor_does_not_skip_what_a_newer_capture_overtook(monkeypatch:
         walked += [req["uuid"] for req in page["requests"]]
         cursor = page["next_since"]
     assert walked == ["a", "overtaken", "b", "c", "d", "e"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("tool", ["get_webhook_requests", "search_requests"])
+async def test_a_failing_second_look_keeps_the_page_and_skips_nothing(monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+    site = _Busy(monkeypatch, [("a", -9.0, -8.0), ("overtaken", 0.2, 1.7), ("b", 0.3, 0.5)])
+    site.now, site.fails = 0.6, {2}
+    first = await _run(tool, {"webhook_token": TOKEN, "limit": 10, "since": 0})
+    site.now += 5
+    second = await _run(tool, {"webhook_token": TOKEN, "limit": 10, "since": first["next_since"]})
+    assert first["success"] is True and [req["uuid"] for req in first["requests"]] == ["a", "b"]
+    assert [req["uuid"] for req in second["requests"]] == ["overtaken", "b"]
+
+    # The cursor never goes back behind the one it was called with.
+    site.now, site.fails = 0.6, {len(site.asked) + 2}
+    third = await _run(tool, {"webhook_token": TOKEN, "limit": 10, "since": second["next_since"] - 1})
+    assert [req["uuid"] for req in third["requests"]] == ["b"] and third["next_since"] == second["next_since"] - 1
 
 
 @pytest.mark.asyncio

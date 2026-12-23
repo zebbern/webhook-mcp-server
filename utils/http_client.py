@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -40,6 +41,7 @@ KEEPALIVE_EXPIRY_SECONDS = 4.0
 # ones surface as an error that names the wait, so a tool call never hangs.
 RATE_LIMIT_MAX_WAIT_ENV = "WEBHOOK_MCP_RATE_LIMIT_MAX_WAIT"
 RATE_LIMIT_MAX_WAIT_DEFAULT = 15.0
+_PATH_PART = re.compile(r"[\w.-]+", re.ASCII)  # ids, aliases and the API's own words
 # The connection closed before an answer arrived.
 DROPPED_CONNECTION = (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError)
 
@@ -293,10 +295,11 @@ class WebhookHttpClient:
     def _build_url(self, path: str) -> str:
         """Build full URL from path."""
         path = path.lstrip("/")
-        if any(not part.strip().strip(".") for part in path.split("/")):
-            # Without the id, DELETE /token/{token}/request/ deletes every request (seen live),
-            # and httpx resolves ".." to DELETE /token/{token}, which deletes the URL itself.
-            raise ValidationError("An id in this call is blank, nothing was sent")
+        for part in path.split("/"):
+            # DELETE /token/{token}/request/ without the id deletes every request (seen live). That is
+            # also what is left of "#3" and "?" on the way, and ".." deletes the URL itself.
+            if not _PATH_PART.fullmatch(part) or not part.strip("."):
+                raise ValidationError(f"{part!r} is not a valid id, nothing was sent")
         return f"{self.base_url}/{path}"
 
     @staticmethod
@@ -357,7 +360,10 @@ class WebhookHttpClient:
                 headers=self._accept(accept),
             )
             response.raise_for_status()
-            return response.json()
+            try:
+                return response.json()
+            except ValueError as e:
+                raise WebhookApiError(f"GET {path} was not answered with JSON") from e
         except httpx.HTTPStatusError as e:
             raise api_error("GET", path, e.response) from e
         except httpx.RequestError as e:
