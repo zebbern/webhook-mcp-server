@@ -407,14 +407,11 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             misplaced = await c.call("manage_custom_actions", expect_success=False, webhook_token=token_b, action="test", type="log", parameters={"text": "x"}, action_id=gate_id)
             c.expect("No custom action" in misplaced.get("message", ""), "test in place of an unknown action is refused", misplaced.get("message", ""))
 
-            # The tools refuse to save such an action, so it goes to the API directly: a row without `value`.
+            # The tools refuse a row without `value`. Saved past them, it makes the URL answer every request with a 500.
+            # That is not tried here: the people who run webhook.site have to look into such errors.
             row = {"input": "$request.query.x$", "operator": "ex"}
-            saved = httpx.post(f"{SITE}/token/{token_b}/actions", headers={"Api-Key": api_key, "Accept": "application/json"}, json={"type": "conditions", "order": 9, "parameters": {"conditions": [row], "mode": "all", "action": "noop"}}, timeout=30).json()["uuid"]
-            lost = await c.call("send_requests", expect_success=False, webhook_token=token_b, data={"for": "a broken action"})
-            listed = await c.call("manage_custom_actions", webhook_token=token_b, action="list")
-            c.expect("failed: 500" in lost.get("message", "") and "conditions.*.value in every row" in listed.get("unusable_actions", {}).get(saved, ""), "an action with unusable parameters breaks the URL, and the list names it", f"{lost.get('message', '')[-150:]} | {listed.get('unusable_actions')}"[:400])
-            repaired = await c.call("manage_custom_actions", webhook_token=token_b, action="update", action_id=saved, parameters={"conditions": [{**row, "value": ""}]})
-            c.expect("unusable_actions" not in repaired and (await c.call("send_requests", webhook_token=token_b, data={"for": "the repaired action"})).get("success") is True, "with the parameters corrected the URL takes requests again", repaired.get("message", ""))
+            no_value = await c.call("manage_custom_actions", expect_success=False, webhook_token=token_b, action="create", type="conditions", order=9, parameters={"conditions": [row], "mode": "all", "action": "noop"})
+            c.expect("in every row" in no_value.get("message", ""), "an action that would break the URL is refused", no_value.get("message", ""))
             aged = await c.call("delete_all_requests", webhook_token=token_a, date_to="now-7d")
             c.expect(aged.get("success") is True, "delete_all_requests with a date expression", aged.get("message", "")[:60])
 

@@ -2,6 +2,8 @@
 
 The rule behind every layer: a test is only valid if its expectation was checked against real webhook.site behaviour. Mocks whose shapes someone imagined do not count. That gives four layers, from cheapest to most real.
 
+Live tests are ordinary use of webhook.site, not an attack on it. Never make it answer with a server error (500, 502) on purpose and never sweep it with malformed input: the people who run it have to look into such errors. What wrong parameters do is written down in [webhook-site-notes.md](webhook-site-notes.md) and covered by offline tests.
+
 ## 1. Offline suite (CI on every push)
 
 ```bash
@@ -54,7 +56,7 @@ The `live_auth` job in `.github/workflows/test.yml` runs on pushes when the `WEB
 | Script | What it does |
 | --- | --- |
 | `scripts/gen_action_types.py <docs>/api/action-types.md` | regenerates `utils/action_types.json` from the docs; `LIVE_ADDITIONS` holds what the docs miss |
-| `scripts/verify_action_types.py` | runs every action type through `test-action`; writes the `verified` blocks (never hand-edit them) |
+| `scripts/verify_action_types.py` | runs every action type through `test-action`; writes the `verified` blocks (never hand-edit them). `rabbitmq_get` answers with a 500, so run it only when the reference has to change |
 | `scripts/gen_webhookscript.py <docs>/webhookscript` | regenerates `utils/webhookscript.json` |
 | `scripts/verify_webhookscript.py` | calls every WebhookScript function name on the live engine |
 
