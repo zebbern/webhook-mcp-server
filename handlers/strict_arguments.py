@@ -24,6 +24,7 @@ CLIENT_ADDED = frozenset({"random_string", "wait_for_previous"})
 # n8n before 2.5 (January 2026) merges its whole workflow item into the arguments, next to
 # this id: sessionId, action and chatInput from a chat, anything at all from other triggers.
 N8N_CALL_ID = "toolCallId"
+N8N_CHAT = frozenset({N8N_CALL_ID, "sessionId", "action", "chatInput"})
 
 
 class StrictArgumentsServer(MCPServer[AppContext]):
@@ -33,7 +34,7 @@ class StrictArgumentsServer(MCPServer[AppContext]):
         for tool in await self.list_tools():
             if tool.name == name:
                 accepted = list(tool.input_schema.get("properties", {}))
-                unknown = _unknown(arguments, accepted)
+                unknown = _unknown(name, arguments, accepted)
                 if unknown:
                     raise ToolError(_refusal(name, unknown, accepted))
                 # The SDK reads the text null as "not given". For a filter that means: delete everything.
@@ -43,11 +44,14 @@ class StrictArgumentsServer(MCPServer[AppContext]):
         return await super().call_tool(name, arguments, context)
 
 
-def _unknown(arguments: dict[str, Any], accepted: list[str]) -> list[str]:
+def _unknown(name: str, arguments: dict[str, Any], accepted: list[str]) -> list[str]:
     """The arguments the caller got wrong: not the tool's, and not added by the client."""
-    if N8N_CALL_ID in arguments:
-        return []
-    return [key for key in arguments if key not in accepted and key not in CLIENT_ADDED and not key.startswith("_")]
+    unknown = [key for key in arguments if key not in accepted and key not in CLIENT_ADDED]
+    from_n8n = N8N_CALL_ID in arguments
+    if name == "delete_all_requests":
+        # Any other name may have been meant as the filter, and what is deleted is gone.
+        return [key for key in unknown if not (from_n8n and key in N8N_CHAT)]
+    return [] if from_n8n else [key for key in unknown if not key.startswith("_")]
 
 
 def _refusal(name: str, unknown: list[str], accepted: list[str]) -> str:

@@ -84,8 +84,10 @@ class StatusService:
 
         if check_socket:
             waiter = SocketWaiter(str(uuid.uuid4()), self._client.api_key, factory=self._socket_factory)
-            connected = await waiter.start(timeout=5)
-            await waiter.close()
+            try:
+                connected = await waiter.start(timeout=5)
+            finally:
+                await waiter.close()
             report["realtime_socket"] = "connected" if connected else "unavailable (wait tools fall back to polling)"
 
         problems = []

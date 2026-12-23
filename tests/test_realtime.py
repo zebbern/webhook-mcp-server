@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
+from email.utils import formatdate
+from typing import Any, Callable
 
+import anyio
 import httpx
 import pytest
 import respx
 
 from services.request_service import RequestService
+from services.status_service import StatusService
 from utils.http_client import WEBHOOK_SITE_API, WebhookHttpClient
 from utils.realtime import CREATED_EVENT, SocketWaiter
 
@@ -88,6 +91,18 @@ def _announce(uuid: str) -> None:
     FakeSocket.instances[-1].push({"request": {"uuid": uuid}, "variables": {}})
 
 
+async def _until(condition: Callable[[], Any]) -> None:
+    for _ in range(500):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("waited in vain")
+
+
+async def _subscribed() -> None:
+    await _until(lambda: FakeSocket.instances and FakeSocket.instances[-1].emitted)
+
+
 @pytest.fixture
 def fast_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     from services import request_service
@@ -126,8 +141,11 @@ async def test_socket_waiter_knows_what_was_announced_but_not_read() -> None:
     FakeSocket.instances[-1].push({"uuid": "a"})
     assert waiter.unread
     assert await waiter.next(timeout=0) == {"uuid": "a"} and not waiter.unread
+    FakeSocket.instances[-1].push({"uuid": "b"})
     FakeSocket.instances[-1].handlers["disconnect"]("transport close")
-    assert not waiter.connected and not waiter.unread
+    assert not waiter.connected and waiter.unread
+    assert await waiter.next(timeout=0) == {"uuid": "b"}
+    assert not waiter.unread and await waiter.next(timeout=5) is None
 
 
 @pytest.mark.asyncio
@@ -138,6 +156,35 @@ async def test_socket_waiter_reports_unavailable_without_raising() -> None:
         raise ImportError("python-socketio missing")
 
     assert await SocketWaiter(TOKEN, None, factory=broken_factory).start(timeout=1) is False
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("tool,connecting", [("wait_for_request", True), ("wait_for_request", False), ("server_status", True)])
+async def test_a_cancelled_call_closes_its_socket(tool: str, connecting: bool) -> None:
+    scope = anyio.CancelScope()  # the way the MCP SDK cancels a call
+
+    class SlowSocket(FakeSocket):
+        async def connect(self, url: str, transports: list[str] | None = None) -> None:
+            if connecting:
+                scope.cancel()
+                await asyncio.sleep(5)
+            await super().connect(url, transports)
+            asyncio.get_running_loop().call_later(0.1, scope.cancel)
+
+        async def disconnect(self) -> None:
+            await asyncio.sleep(0.01)
+            await super().disconnect()
+
+    respx.get(f"{BASE}/requests").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(url__startswith=f"{WEBHOOK_SITE_API}/token/").mock(return_value=httpx.Response(404, json={}))
+    async with WebhookHttpClient() as client:
+        with scope:
+            if tool == "server_status":
+                await StatusService(client, socket_factory=SlowSocket).report()
+            else:
+                await RequestService(client, socket_factory=SlowSocket).wait_for_request(TOKEN, timeout_seconds=5)
+    assert scope.cancelled_caught and [socket.disconnected for socket in FakeSocket.instances] == [True]
 
 
 @pytest.mark.asyncio
@@ -266,6 +313,27 @@ async def test_an_email_from_before_the_subscription_is_not_hidden_by_a_later_ev
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_an_event_from_while_the_socket_connected_is_found_soon(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services import request_service
+
+    monkeypatch.setattr(request_service, "POLL_INTERVAL_SECONDS", 0.2)
+    monkeypatch.setattr(request_service, "SOCKET_POLL_INTERVAL_SECONDS", 30.0)
+    events = [_event("web", 1)]
+    respx.get(f"{BASE}/requests").mock(side_effect=_inbox(events))
+
+    class SlowSocket(FakeSocket):
+        async def connect(self, url: str, transports: list[str] | None = None) -> None:
+            events.append(_event("web", 2))
+            await super().connect(url, transports)
+
+    async with WebhookHttpClient() as client:
+        start = time.perf_counter()
+        result = await RequestService(client, socket_factory=SlowSocket).wait_for_request(TOKEN, timeout_seconds=10)
+    assert result.success is True and result.data["request"]["uuid"] == "web2" and time.perf_counter() - start < 3.0
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_the_wait_looks_once_more_before_giving_up(monkeypatch: pytest.MonkeyPatch) -> None:
     from services import request_service
 
@@ -320,10 +388,11 @@ async def test_an_event_announced_while_the_last_one_was_read_is_not_lost(monkey
     assert result.success is True and result.data["email"]["uuid"] == "email4" and result.data["source"] == "socket"
 
 
-def _rate_limited(retry_after: int) -> httpx.Response:
+def _rate_limited(retry_after: int, server_time: float | None = None) -> httpx.Response:
     """The list once its 120 calls a minute are used up; an event by id still came then (live, 2026-12-22)."""
     body = {"success": False, "error": {"message": "This request has been rate limited", "id": ""}}
-    return httpx.Response(429, headers={"retry-after": str(retry_after)}, json=body)
+    clock = {"date": formatdate(server_time, usegmt=True)} if server_time is not None else {}
+    return httpx.Response(429, headers={"retry-after": str(retry_after), **clock}, json=body)
 
 
 @pytest.mark.asyncio
@@ -357,6 +426,104 @@ async def test_a_rate_limit_does_not_end_the_wait(fast_waits: None) -> None:
     async with WebhookHttpClient() as client:
         result = await RequestService(client, socket_factory=_factory(fail_connect=True)).wait_for_email(TOKEN, timeout_seconds=10)
     assert result.success is True and result.data["source"] == "poll"
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("retry_after", [1, 38])
+async def test_a_wait_can_start_while_the_list_is_rate_limited(fast_waits: None, retry_after: int) -> None:
+    called_at = 1_788_000_000.0
+    old = {**_event("email", 1), "sorting": int((called_at - 5) * 1_000_000)}
+    new = {**_event("email", 2), "sorting": int((called_at + 1) * 1_000_000)}
+    events = [old]
+    listing = respx.get(f"{BASE}/requests").mock(
+        side_effect=lambda request: _inbox(events)(request) if listing.call_count else _rate_limited(retry_after, called_at)
+    )
+    respx.get(f"{BASE}/request/email2").mock(return_value=httpx.Response(200, json=new))
+
+    async def deliver() -> None:
+        # Once the limit has passed the list shows the old email first. It is not what the caller waits for.
+        await _subscribed()
+        await asyncio.sleep(1.5 if retry_after == 1 else 0.7)
+        events.append(new)
+        _announce("email2")
+
+    async with WebhookHttpClient() as client:
+        start = time.perf_counter()
+        task = asyncio.create_task(deliver())
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=5)
+        await task
+    assert result.success is True and result.data["email"]["uuid"] == "email2"
+    assert time.perf_counter() - start < 3.0
+    # The list is left alone until the limit has passed.
+    assert listing.call_count >= 2 if retry_after == 1 else listing.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_announced_event_is_asked_for_until_it_can_be_read(fast_waits: None) -> None:
+    listing = respx.get(f"{BASE}/requests").mock(
+        side_effect=lambda _: _rate_limited(38) if listing.call_count else httpx.Response(200, json={"data": [], "total": 0})
+    )
+    answers = [httpx.Response(404, json={}), httpx.Response(500, text="oops"), httpx.Response(200, json=_event("email", 2))]
+    lookup = respx.get(f"{BASE}/request/email2").mock(side_effect=answers)
+
+    async def deliver() -> None:
+        await _subscribed()
+        await asyncio.sleep(0.4)
+        _announce("email2")
+
+    async with WebhookHttpClient() as client:
+        task = asyncio.create_task(deliver())
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=1)
+        await task
+    assert result.success is True and result.data["source"] == "socket" and lookup.call_count == 3
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_what_was_announced_before_the_socket_dropped_is_still_read(fast_waits: None) -> None:
+    listing = respx.get(f"{BASE}/requests").mock(
+        side_effect=lambda _: _rate_limited(38) if listing.call_count else httpx.Response(200, json={"data": [], "total": 0})
+    )
+    respx.get(f"{BASE}/request/web1").mock(return_value=httpx.Response(200, json=_event("web", 1)))
+    respx.get(f"{BASE}/request/email2").mock(return_value=httpx.Response(200, json=_event("email", 2)))
+
+    async def announce_and_drop() -> None:
+        await _subscribed()
+        await asyncio.sleep(0.4)
+        _announce("web1")
+        _announce("email2")
+        FakeSocket.instances[-1].handlers["disconnect"]("transport close")
+
+    async with WebhookHttpClient() as client:
+        task = asyncio.create_task(announce_and_drop())
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=2)
+        await task
+    assert result.success is True and result.data["email"]["uuid"] == "email2"
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("limited", [False, True])
+async def test_an_event_announced_during_the_last_look_is_not_lost(monkeypatch: pytest.MonkeyPatch, limited: bool) -> None:
+    from services import request_service
+
+    monkeypatch.setattr(request_service, "POLL_INTERVAL_SECONDS", 30.0)
+
+    async def slow_list(request: httpx.Request) -> httpx.Response:
+        if listing.call_count == 1:  # the last look; the first one was call 0
+            _announce("email2")
+            await asyncio.sleep(0.1)
+            if limited:
+                return _rate_limited(38)
+        return httpx.Response(200, json={"data": [], "total": 0})
+
+    listing = respx.get(f"{BASE}/requests").mock(side_effect=slow_list)
+    respx.get(f"{BASE}/request/email2").mock(return_value=httpx.Response(200, json=_event("email", 2)))
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client, socket_factory=_factory()).wait_for_email(TOKEN, timeout_seconds=1)
+    assert result.success is True and result.data["source"] == "socket" and listing.call_count == 2
 
 
 @pytest.mark.asyncio

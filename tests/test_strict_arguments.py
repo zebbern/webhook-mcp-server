@@ -46,13 +46,47 @@ async def test_every_tool_refuses_an_argument_it_does_not_have() -> None:
     assert len(tools) == 31
 
 
+N8N_CHAT = {"sessionId": "s", "action": "sendMessage", "chatInput": "hi", "toolCallId": "c"}
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_a_misspelled_filter_does_not_delete_everything() -> None:
+    """Not even in a call from n8n, whose extra names are ignored otherwise."""
+    async with Client(server.mcp) as client:
+        for name in ("request_typ", "requestType", "_query"):
+            for added in ({}, N8N_CHAT):
+                result = await client.call_tool("delete_all_requests", {"webhook_token": TOKEN, name: "email", **added})
+                text = result.content[0].text
+                assert result.is_error and f"it has no argument '{name}' (did you mean" in text and "sessionId" not in text
+    assert not respx.calls
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_n8n_can_still_delete() -> None:
+    respx.get(REQUESTS).mock(return_value=_page(2))
     bulk = respx.delete(BULK_DELETE).mock(return_value=DELETED)
-    is_error, text = await _call("delete_all_requests", {"webhook_token": TOKEN, "request_typ": "email"})
-    assert is_error and "did you mean 'request_type'?" in text
-    assert not bulk.called
+    await _call("delete_all_requests", {"webhook_token": TOKEN, "request_type": "email", **N8N_CHAT})
+    await _call("delete_all_requests", {"webhook_token": TOKEN, **N8N_CHAT})
+    assert [dict(call.request.url.params) for call in bulk.calls] == [{"query": "type:email"}, {}]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_blank_id_sends_nothing() -> None:
+    """Live: DELETE /token/{token}/request/ answers {"status": true} and deletes every request."""
+    async with Client(server.mcp) as client:
+        for blank in ("", " ", ".", ".."):
+            for tool, arguments in (
+                ("delete_request", {"request_id": blank}),
+                ("update_request", {"request_id": blank, "note": "x"}),
+                ("download_request_file", {"request_id": blank, "file_id": "f"}),
+                ("manage_custom_actions", {"action": "delete", "action_id": blank}),
+            ):
+                result = await client.call_tool(tool, {"webhook_token": TOKEN, **arguments})
+                assert "An id in this call is blank, nothing was sent" in result.content[0].text, (tool, blank)
+    assert not respx.calls
 
 
 @pytest.mark.asyncio
@@ -63,7 +97,7 @@ async def test_a_misspelled_filter_does_not_delete_everything() -> None:
         pytest.param({"random_string": "x"}, id="cursor"),
         pytest.param({"wait_for_previous": True}, id="gemini-cli"),
         pytest.param({"_meta": {}, "__tool_use_purpose": "look"}, id="underscore"),
-        pytest.param({"sessionId": "s", "action": "sendMessage", "chatInput": "hi", "toolCallId": "c"}, id="n8n-chat"),
+        pytest.param(N8N_CHAT, id="n8n-chat"),
         pytest.param({"headers": {}, "body": {"a": 1}, "executionMode": "production", "toolCallId": "c"}, id="n8n-webhook"),
     ],
 )

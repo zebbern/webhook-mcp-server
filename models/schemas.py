@@ -67,10 +67,12 @@ def combine_query(request_type: str | None, query: str | None) -> str | None:
     return f"type:{request_type}" if request_type else query or None
 
 
-def with_since(query: str | None, since: int) -> str:
-    """Append a `sorting` cursor to a search query (verified live: sorting:>N returns only newer requests)."""
-    cursor = f"sorting:>{since}"
-    return f"({query}) AND {cursor}" if query else cursor
+def with_bounds(query: str | None, since: int | None, until: int | None = None) -> str | None:
+    """Limit a search query to a `sorting` range (verified live: after `since`, up to and including `until`)."""
+    bounds = [f"sorting:{sign}{value}" for sign, value in ((">", since), ("<=", until)) if value is not None]
+    if not bounds:
+        return query
+    return " AND ".join([f"({query})", *bounds] if query else bounds)
 
 
 @dataclass
@@ -88,11 +90,13 @@ class SearchFilters:
         since: Return only requests newer than this `sorting` cursor (microsecond timestamp),
             oldest first: the newest one on the page is the next cursor, so any other order
             would skip the matches that did not fit on the page
+        until: Return only requests up to and including this `sorting`
     """
 
     request_type: str | None = None
     query: str | None = None
     since: int | None = None
+    until: int | None = None
     date_from: str | None = None
     date_to: str | None = None
     sorting: str = "newest"
@@ -104,9 +108,7 @@ class SearchFilters:
         sorting = self.sorting if self.since is None else "oldest"
         params: dict[str, Any] = {"per_page": self.limit, "sorting": sorting, "page": self.page}
 
-        query = combine_query(self.request_type, self.query)
-        if self.since is not None:
-            query = with_since(query, self.since)
+        query = with_bounds(combine_query(self.request_type, self.query), self.since, self.until)
         if query:
             params["query"] = query
 

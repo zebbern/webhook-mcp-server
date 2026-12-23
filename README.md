@@ -301,11 +301,17 @@ If you already have a token, `get_webhook_email` returns the same inbox.
 ```json
 // Response from wait_for_email
 {
-  "email_received": true,
-  "subject": "Password Reset Request",
-  "from": "noreply@example.com",
-  "auth_links": ["https://example.com/reset?token=xyz789"],
-  "verification_codes": ["847291"]
+  "success": true,
+  "message": "Email received: Password Reset Request",
+  "email": {
+    "uuid": "3a8fd574-...",
+    "from": "noreply@example.com",
+    "subject": "Password Reset Request",
+    "auth_links": ["https://example.com/reset?token=xyz789"],
+    "verification_codes": ["847291"]
+  },
+  "waited": true,
+  "source": "socket"
 }
 ```
 
@@ -324,13 +330,14 @@ Any listing gives the first cursor; it is `0` when the inbox is still empty. If 
 ### SSRF Testing Payload
 
 ```json
-// Response from generate_oob_payloads(kind="ssrf")
+// Response from generate_oob_payloads(kind="ssrf", identifier="ssrf-test")
 {
-  "payloads": {
-    "http": "https://webhook.site/token?id=ssrf-test",
-    "dns": "ssrf-test.token.dnshook.site",
-    "ip_decimal": "http://2130706433/token",
-    "ip_hex": "http://0x7f000001/token"
+  "callback_payloads": {
+    "https_url": "https://webhook.site/{token}?id=ssrf-test",
+    "dns_payload": "ssrf-test.{token}.dnshook.site"
+  },
+  "local_bypass_examples": {
+    "decimal_ip": "http://2130706433/{token}?id=ssrf-test"
   }
 }
 ```

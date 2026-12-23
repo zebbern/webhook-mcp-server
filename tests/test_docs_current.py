@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -36,6 +38,24 @@ def test_readme_tool_tables_name_every_tool_and_the_badge_count_is_right() -> No
     assert documented == _tool_names()
     badge = re.search(r"MCP-(\d+)%20tools", readme)
     assert badge and int(badge.group(1)) == len(_tool_names())
+
+
+def _unknown_fields(example: Any, real: Any, path: str = "") -> list[str]:
+    if not isinstance(example, dict):
+        return []
+    if not isinstance(real, dict):
+        return [path]
+    return [name for key in example for name in ([f"{path}.{key}"] if key not in real else _unknown_fields(example[key], real[key], f"{path}.{key}"))]
+
+
+def test_readme_examples_have_the_fields_of_recorded_results() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    calls = json.loads((ROOT / "tests" / "recordings" / "live" / "tools.json").read_text(encoding="utf-8"))["calls"]
+    examples = re.findall(r"// Response from (\w+).*?\n(\{.*?\n\})\n```", readme, re.DOTALL)
+    assert {tool for tool, _ in examples} == {"create_webhook", "wait_for_email", "generate_oob_payloads"}
+    for tool, example in examples:
+        recorded = next(call["result"] for call in calls if call["tool"] == tool and call["result"]["success"])
+        assert _unknown_fields(json.loads(example), recorded) == [], tool
 
 
 def test_docs_pages_exist_and_are_linked() -> None:

@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable
 
+import anyio
+
 WS_URL = "https://ws.webhook.site"
 CREATED_EVENT = "request.created"
 _DROPPED: dict[str, Any] = {"__dropped__": True}
@@ -68,7 +70,10 @@ class SocketWaiter:
             self._queue.put_nowait(data)
 
     async def start(self, timeout: float) -> bool:
-        """Connect and subscribe. False (never an exception) when realtime is unavailable."""
+        """Connect and subscribe. False (never an exception) when realtime is unavailable.
+
+        Call it where a ``finally`` closes the waiter: a call can be cancelled while this connects.
+        """
         try:
             self._sio = self._factory()
             self._sio.on("connect", self._on_connect)
@@ -83,7 +88,7 @@ class SocketWaiter:
 
     async def next(self, timeout: float) -> dict[str, Any] | None:
         """Return the next event payload, or None when ``timeout`` passes or the socket drops."""
-        if self._dropped:
+        if self._dropped and not self.unread:
             return None
         try:
             # With no time left wait_for gives up even on an event that is already here.
@@ -96,7 +101,9 @@ class SocketWaiter:
         sio, self._sio = self._sio, None
         if sio is None:
             return
-        try:
-            await sio.disconnect()
-        except Exception:
-            pass
+        # The MCP SDK cancels a call through anyio, which would cancel this await as well.
+        with anyio.move_on_after(2, shield=True):
+            try:
+                await sio.disconnect()
+            except Exception:
+                pass

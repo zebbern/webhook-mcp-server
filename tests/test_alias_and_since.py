@@ -4,16 +4,21 @@ Live facts behind these tests (2026-09-03):
 - GET /token/{alias} answers 200 with the token object although the docs say aliases are not
   accepted in API URLs; GET /token/{alias}/requests really does 404.
 - query `sorting:>N` returned exactly the requests created after the one with sorting N.
+And from 2026-12-23: `sorting:<=N` works too, the Date header is the clock `sorting` goes by, and
+in 10 of 24 bursts the list showed a capture up to 0.66 s before one that was made earlier.
 """
 
 from __future__ import annotations
+
+import re
+from email.utils import formatdate
 
 import httpx
 import pytest
 import respx
 
 from models.app_context import AppContext
-from models.schemas import SearchFilters, with_since
+from models.schemas import SearchFilters, with_bounds
 from services.account_service import AccountService
 from services.actions_service import ActionsService
 from services.bugbounty_service import BugBountyService
@@ -138,9 +143,11 @@ async def test_update_on_an_aliased_token_reports_the_alias_cache() -> None:
 # --- since cursor -----------------------------------------------------------
 
 
-def test_with_since_wraps_an_existing_query() -> None:
-    assert with_since(None, 5) == "sorting:>5"
-    assert with_since("method:POST OR method:PUT", 5) == "(method:POST OR method:PUT) AND sorting:>5"
+def test_with_bounds_wraps_an_existing_query() -> None:
+    assert with_bounds(None, None) is None and with_bounds("method:PUT", None) == "method:PUT"
+    assert with_bounds(None, 5) == "sorting:>5" and with_bounds(None, None, 7) == "sorting:<=7"
+    assert with_bounds("method:POST OR method:PUT", 5) == "(method:POST OR method:PUT) AND sorting:>5"
+    assert with_bounds("method:POST", 5, 7) == "(method:POST) AND sorting:>5 AND sorting:<=7"
     assert SearchFilters(request_type="email", query="content:x", since=9).to_params()["query"] == "(type:email AND (content:x)) AND sorting:>9"
 
 
@@ -188,6 +195,65 @@ async def test_the_first_page_is_the_newest_and_the_cursor_never_skips() -> None
             walked += [req["uuid"] for req in page["requests"]]
             cursor = page["next_since"]
         assert walked == ["r1", "r2", "r3", "r4", "r5"], tool
+
+
+class _Busy:
+    """The list as seen live: a capture shows up a while after it was made, and not always in order."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, captures: list[tuple[str, float, float]]) -> None:
+        self.start = 1_788_000_000.0
+        self.now = 0.4  # seconds after `start`
+        self.captures = captures  # name, when it was made, when it is visible
+        self.asked: list[float] = []
+        monkeypatch.setattr("services.request_service.asyncio.sleep", self._sleep)
+        respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}/requests").mock(side_effect=self._list)
+
+    async def _sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def _list(self, request: httpx.Request) -> httpx.Response:
+        self.asked.append(self.now)
+        params = request.url.params
+        rows = [
+            {"uuid": name, "sorting": int((self.start + made) * 1_000_000), "type": "web", "method": "POST"}
+            for name, made, visible in self.captures
+            if visible <= self.now
+        ]
+        for sign, value in re.findall(r"sorting:(>|<=)(\d+)", params.get("query", "")):
+            rows = [row for row in rows if (row["sorting"] > int(value)) == (sign == ">")]
+        rows.sort(key=lambda row: row["sorting"], reverse=params["sorting"] == "newest")
+        size = int(params["per_page"])
+        clock = {"date": formatdate(self.start + self.now, usegmt=True)}
+        return httpx.Response(200, headers=clock, json={"data": rows[:size], "total": len(rows), "is_last_page": len(rows) <= size})
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("tool", ["get_webhook_requests", "search_requests"])
+async def test_a_cursor_does_not_skip_what_a_newer_capture_overtook(monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+    captures = [("a", 0.0, 0.3), ("overtaken", 0.2, 1.7), ("b", 0.3, 0.9), ("c", 3.0, 4.4), ("d", 3.1, 3.5), ("e", 9.0, 10.5)]
+    site = _Busy(monkeypatch, captures)
+    walked, cursor = [], 0
+    for pause in (0.6, 0.1, 0.5, 0.1, 5.0, 3.0):
+        site.now += pause
+        page = await _run(tool, {"webhook_token": TOKEN, "limit": 10, "since": cursor})
+        walked += [req["uuid"] for req in page["requests"]]
+        cursor = page["next_since"]
+    assert walked == ["a", "overtaken", "b", "c", "d", "e"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_listing_right_after_a_burst_shows_all_of_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    site = _Busy(monkeypatch, [("a", 0.0, 0.3), ("b", 0.2, 1.7), ("c", 0.35, 1.5), ("later", 2.5, 2.8)])
+    page = await _run("get_webhook_requests", {"webhook_token": TOKEN, "limit": 10})
+    assert [req["uuid"] for req in page["requests"]] == ["c", "b", "a"] and page["pagination"]["total"] == 3
+    assert len(site.asked) == 2 and site.asked[1] - site.asked[0] <= 3
+
+    # The usual case costs nothing: what is there is old enough.
+    site.now = 60.0
+    page = await _run("get_webhook_requests", {"webhook_token": TOKEN, "limit": 10})
+    assert [req["uuid"] for req in page["requests"]] == ["later", "c", "b", "a"] and len(site.asked) == 3
 
 
 @pytest.mark.asyncio

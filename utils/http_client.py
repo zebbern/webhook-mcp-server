@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
 
 from utils import recorder
 from utils.logger import setup_logger
+from utils.validation import ValidationError
 
 logger = setup_logger(__name__)
 
@@ -191,6 +193,9 @@ class WebhookHttpClient:
         self._client: httpx.AsyncClient | None = None
         self._capture_client: httpx.AsyncClient | None = None
         self.rate_limit_max_wait = _rate_limit_max_wait()
+        # webhook.site's clock when it last answered, in Unix time and whole seconds. The same
+        # clock as `sorting` and `created_at` (checked live); the local one may be off.
+        self.server_time: float | None = None
 
     async def __aenter__(self) -> WebhookHttpClient:
         """Enter async context manager."""
@@ -206,7 +211,7 @@ class WebhookHttpClient:
         self._client = httpx.AsyncClient(
             timeout=self.timeout,
             headers=headers,
-            event_hooks={"request": [self._keep_key_home], "response": recording},
+            event_hooks={"request": [self._keep_key_home], "response": [self._note_time, *recording]},
             limits=limits,
         )
         # Requests to a token's capture URL are stored by webhook.site, headers
@@ -226,6 +231,12 @@ class WebhookHttpClient:
         home = httpx.URL(self.base_url)
         if (request.url.scheme, request.url.host, request.url.port) != (home.scheme, home.host, home.port):
             request.headers.pop("Api-Key", None)
+
+    async def _note_time(self, response: httpx.Response) -> None:
+        try:
+            self.server_time = parsedate_to_datetime(response.headers["date"]).timestamp()
+        except (KeyError, ValueError):
+            pass
 
     @staticmethod
     async def _record_response(response: httpx.Response) -> None:
@@ -282,6 +293,10 @@ class WebhookHttpClient:
     def _build_url(self, path: str) -> str:
         """Build full URL from path."""
         path = path.lstrip("/")
+        if any(not part.strip().strip(".") for part in path.split("/")):
+            # Without the id, DELETE /token/{token}/request/ deletes every request (seen live),
+            # and httpx resolves ".." to DELETE /token/{token}, which deletes the URL itself.
+            raise ValidationError("An id in this call is blank, nothing was sent")
         return f"{self.base_url}/{path}"
 
     @staticmethod
