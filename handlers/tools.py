@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from models.app_context import AppContext
 from models.schemas import DeleteFilters, SearchFilters, ToolResult, WebhookConfig
@@ -49,6 +49,15 @@ Token = Annotated[
     str,
     Field(description="Webhook UUID or alias from create_webhook / configure_webhook; a webhook.site URL or {token}@emailhook.site address works too"),
 ]
+
+
+def _lower_id(value: Any) -> Any:
+    """webhook.site finds requests, files and actions by an id in lower case only, and runs an action whose condition
+    is given in upper case without looking at the condition (all seen live)."""
+    return value.lower() if looks_like_uuid(value) else value
+
+
+Id = Annotated[str, AfterValidator(_lower_id)]
 # Free text that often carries JSON (a response body, a note, a variable value).
 # The MCP SDK pre-parses JSON-looking strings into objects for any field whose
 # annotation is not exactly `str`, so accept the object form too and serialise it.
@@ -102,7 +111,7 @@ async def _resolve_token(ctx: Context[AppContext], value: str | None) -> str | N
         return None
     reference = extract_token_reference(value)
     if looks_like_uuid(reference):
-        return reference
+        return reference.lower()  # nothing below /token/{ID} is found, and the socket stays silent (seen live)
     if not looks_like_alias(reference):
         raise ValidationError(
             f"Invalid webhook token: expected a UUID, an alias (3-32 letters, digits, - or _), "
@@ -262,7 +271,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         webhook_token: Token,
         ctx: Context[AppContext],
     ) -> dict[str, Any]:
-        """Show a webhook's settings, expiry, request count and every address.
+        """Show a webhook's settings, expiry, last request time and every address.
 
         Returns url, subdomain_url, force_status_url (append a status code to
         make the URL answer with it), api_url, email and dns for the token, plus
@@ -305,7 +314,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     ) -> dict[str, Any]:
         """List the webhooks (URLs / inboxes) in the account. Needs WEBHOOK_SITE_API_KEY.
 
-        Use to find an existing token, alias, request count or latest_request_at
+        Use to find an existing token, alias or latest_request_at
         before creating a new one. Returns pagination.
         """
 
@@ -348,15 +357,14 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         page: int = 1,
         since: int | None = None,
     ) -> dict[str, Any]:
-        """List captured HTTP, email, or DNS events for a webhook, one page at a time.
+        """List captured HTTP, email, or DNS events for a webhook, newest first.
 
         Use to inspect what already arrived. Bodies are truncated and HTML is
         omitted; use export_webhook_data for the full dump. For the newest item
         use get_request. To wait for something new use wait_for_request or
         wait_for_email. Filter emails with request_type='email'. Returns
         pagination (is_last_page, total) and next_since: pass it back as
-        since to get only what arrived after that call (no paging, no
-        duplicates).
+        since to get only what arrived after it, oldest first.
         """
 
         def _op(webhook_token: str) -> Awaitable[ToolResult]:
@@ -382,11 +390,12 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
 
         Use when the user asks to find POSTs, a keyword, or only emails/DNS.
         query uses webhook.site search syntax: 'method:POST', 'content:verify',
-        'headers.user-agent:curl', 'type:web AND method:POST', '-method:GET'
+        'user_agent:curl', 'type:web AND method:POST', '-method:GET'
         (exclude), '_exists_:custom_action_errors', 'note:todo*',
         'country_code:DE', 'created_at:[now-1h TO now]'. Dates are
         'yyyy-MM-dd HH:mm:ss' or expressions like now-7d. Returns pagination
-        and next_since (pass back as since for only newer matches).
+        and next_since (pass back as since for only newer matches, oldest
+        first).
         """
 
         def _op(webhook_token: str) -> Awaitable[ToolResult]:
@@ -409,14 +418,14 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     async def get_request(
         webhook_token: Token,
         ctx: Context[AppContext],
-        request_id: str | None = None,
+        request_id: Id | None = None,
         raw: bool = False,
     ) -> dict[str, Any]:
         """Return one captured event: the newest by default, or request_id.
 
-        Set raw=true to also get the untouched body (raw_body). Use for a quick
-        peek; prefer wait_for_email after a sign-up, or get_webhook_requests to
-        see history.
+        Shows what custom actions printed and which failed. raw=true adds the
+        untouched body (raw_body). Prefer wait_for_email after a sign-up, or
+        get_webhook_requests to see history.
         """
 
         def _op(webhook_token: str) -> Awaitable[ToolResult]:
@@ -427,7 +436,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     @mcp.tool(annotations=WRITE_IDEMPOTENT)
     async def update_request(
         webhook_token: Token,
-        request_id: str,
+        request_id: Id,
         ctx: Context[AppContext],
         note: JsonText = None,
         response_content: JsonText = None,
@@ -437,9 +446,9 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         """Attach a note to a captured request, or set its dynamic response.
 
         response_* call the Set Response API; it only reaches the caller while
-        the request is still held (token listen > 0 with a socket listener; see
-        respond_to_next_request, which does the whole thing). For canned replies
-        use configure_webhook or a modify_response custom action instead.
+        the request is still held (token listen > 0; respond_to_next_request
+        does the whole thing). For canned replies use configure_webhook or a
+        modify_response custom action instead.
         """
 
         def _op(webhook_token: str) -> Awaitable[ToolResult]:
@@ -465,8 +474,8 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     @mcp.tool(annotations=RO)
     async def download_request_file(
         webhook_token: Token,
-        request_id: str,
-        file_id: str,
+        request_id: Id,
+        file_id: Id,
         ctx: Context[AppContext],
         max_bytes: int = 5_000_000,
     ) -> dict[str, Any]:
@@ -484,7 +493,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     @mcp.tool(annotations=DESTRUCTIVE)
     async def delete_request(
         webhook_token: Token,
-        request_id: str,
+        request_id: Id,
         ctx: Context[AppContext],
     ) -> dict[str, Any]:
         """Delete one captured HTTP, email, or DNS event by request id."""
@@ -498,20 +507,24 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     async def delete_all_requests(
         webhook_token: Token,
         ctx: Context[AppContext],
+        request_type: RequestType | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
         query: str | None = None,
     ) -> dict[str, Any]:
-        """Clear captured events on a webhook, optionally by date or search query.
+        """Clear captured events on a webhook: all, or by type, date or search query.
 
         Use to reset an inbox before a new sign-up or test run. date_to='now-7d'
-        deletes everything older than a week.
+        deletes everything older than a week. Returns matched, the number of
+        events the filter selected.
         """
 
         def _op(webhook_token: str) -> Awaitable[ToolResult]:
-            filters = None
-            if any(value is not None for value in (date_from, date_to, query)):
-                filters = DeleteFilters(date_from=date_from, date_to=date_to, query=query)
+            for name, value in (("date_from", date_from), ("date_to", date_to), ("query", query)):
+                # A blank filter would be dropped and the call would delete everything.
+                if value is not None and not value.strip():
+                    raise ValidationError(f"{name} is blank, nothing was deleted. Leave it out to delete everything.")
+            filters = DeleteFilters(request_type=request_type, date_from=date_from, date_to=date_to, query=query)
             return _app(ctx).requests.delete_all(webhook_token, filters)
 
         return await _execute(_op, ctx, webhook_token)
@@ -522,6 +535,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         ctx: Context[AppContext],
         format: ExportFormat = "json",
         limit: int = 100,
+        request_type: RequestType | None = None,
         query: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
@@ -540,6 +554,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
                 webhook_token,
                 limit=limit,
                 format=format,
+                request_type=request_type,
                 query=query,
                 date_from=date_from,
                 date_to=date_to,
@@ -561,9 +576,8 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         """Wait until a new HTTP (or DNS) callback hits the webhook (1-120s).
 
         Use after giving a site the webhook URL. Listens on webhook.site's
-        socket and falls back to polling. Bodies are truncated and HTML is
-        omitted; use export_webhook_data for the full dump. For verification /
-        magic-link / password-reset mail, use wait_for_email instead. Set
+        socket and falls back to polling. For verification / magic-link /
+        password-reset mail, use wait_for_email instead. Set
         return_existing=true if the request may already be there.
         """
 
@@ -644,7 +658,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     async def follow_email_link(
         webhook_token: Token,
         ctx: Context[AppContext],
-        request_id: str | None = None,
+        request_id: Id | None = None,
         url: str | None = None,
     ) -> dict[str, Any]:
         """Open the verify / magic-link / reset URL from a captured sign-up email.
@@ -675,15 +689,15 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         action: ActionAction,
         ctx: Context[AppContext],
         webhook_token: str | None = None,
-        action_id: str | None = None,
-        request_id: str | None = None,
+        action_id: Id | None = None,
+        request_id: Id | None = None,
         type: str | None = None,
         parameters: dict[str, Any] | None = None,
         order: int | None = None,
         disabled: bool | None = None,
         queue: bool | None = None,
         delay: int | None = None,
-        condition: str | None = None,
+        condition: Id | None = None,
         queue_id: int | None = None,
         name: str | None = None,
         search: str | None = None,
@@ -691,20 +705,23 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     ) -> dict[str, Any]:
         """Manage the Custom Actions webhook.site runs on every request or email a token receives.
 
-        action: types (reference of all 63 action types; pass type= for one
-        type's parameters, live-verified status and example) | variables
+        action: types (63 action types; pass type= for one type's
+        parameters, live-verified status and example) | variables
         ($request.*$ variables and modifiers) | script_reference (every
         WebhookScript function with its signature, for type=script) | list |
         create | update | delete | test | execute. create/update take type
         (modify_response, http, script, javascript, send_email,
         extract_jsonpath, conditions, rate_limit, log, set_variable, mock,
         ...) with parameters, order, and optionally name (label), queue/delay/
-        condition (id of a conditions action) and queue_id (a Queue Profile
-        from manage_queues). test dry-runs the given action against request_id
-        without changing saved actions; execute re-runs all saved actions on
-        request_id. Actions also fire on incoming emails, so guard
-        email-sending actions with a condition on $request.type$. Never point
-        http/send_request at a webhook.site URL (recursion is disabled).
+        condition (id of a conditions action) and queue_id (from
+        manage_queues). update keeps whatever you leave out, also top-level
+        parameters unless type changes (null removes one). test is no dry run:
+        the given action and the enabled saved ones really run on request_id,
+        but nothing is saved.
+        execute re-runs all saved actions on request_id. Actions also fire on
+        incoming emails, so guard email-sending actions with a condition on
+        $request.type$. Never point http/send_request at a webhook.site URL
+        (recursion is disabled).
         """
 
         def _op(webhook_token: str | None) -> Awaitable[ToolResult] | ToolResult:
@@ -738,8 +755,6 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
                 return svc.list(webhook_token)
             if action in ("create", "test"):
                 action_types.validate_action(_require(type, "type", action), parameters)
-            elif action == "update" and type is not None:
-                action_types.validate_action(type, parameters, partial=True)
             if action == "create":
                 return svc.create(
                     webhook_token,
@@ -984,11 +999,21 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
             if action == "list":
                 validate_page(page)
                 return svc.list_templates(page=page)
+            steps = actions
+            if action in ("create", "update") and actions is not None:
+                steps = [{key: _lower_id(value) if key in ("uuid", "condition") else value for key, value in step.items()}
+                         for step in actions]
+                for number, step in enumerate(steps, 1):
+                    parameters = step.get("parameters") or {}  # webhook.site lists an action without any with []
+                    if not isinstance(parameters, dict):
+                        raise ValidationError(f"The parameters of action {number} must be an object")
+                    # Missing parameters are left to the API, like types the reference does not have.
+                    action_types.require_usable(str(step.get("type")), parameters)
             if action == "create":
-                return svc.create_template(_require(name, "name", action), actions=actions, variables=variables)
+                return svc.create_template(_require(name, "name", action), actions=steps, variables=variables)
             tid = _require_id(template_id, "template_id", action)
             if action == "update":
-                return svc.update_template(tid, name=name, actions=actions, variables=variables)
+                return svc.update_template(tid, name=name, actions=steps, variables=variables)
             return svc.delete_template(tid)
 
         return await _execute(_op)
@@ -1126,7 +1151,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     async def extract_links_from_request(
         webhook_token: Token,
         ctx: Context[AppContext],
-        request_id: str | None = None,
+        request_id: Id | None = None,
         filter_domain: str | None = None,
     ) -> dict[str, Any]:
         """Pull confirm, reset, magic-link, and other URLs from a captured email or HTTP body.
@@ -1159,9 +1184,9 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     ) -> dict[str, Any]:
         """Send one JSON body (data) or several (payloads) to the webhook URL to test capture.
 
-        Use when the user wants to send sample payloads or load-test, not when
-        they are waiting for a real site or email. Any HTTP method; delay_ms
-        spaces out multiple payloads.
+        Use for sample payloads or load tests, not when waiting for a real site
+        or email. Any HTTP method. Sent does not mean stored: request_limit,
+        dont_save or auth_basic can drop it.
         """
 
         def _op(webhook_token: str) -> Awaitable[ToolResult]:

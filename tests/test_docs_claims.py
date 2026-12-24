@@ -139,11 +139,12 @@ async def test_schedule_create_and_update_carry_require_cert_expiry() -> None:
 def test_reference_carries_the_frontend_and_live_findings() -> None:
     set_variable = action_types.describe("set_variable")
     assert set_variable["params"]["mode"]["in"] == ["text", "random", "random_number", "date", "math"]
-    assert "random_number.*.from" in set_variable["params"]
+    assert "random_number.from" in set_variable["params"]
     conditions = action_types.describe("conditions")
     assert conditions["params"]["conditions.*.operator"]["in"][-4:] == ["nex", "null", "nnull", "regex"]
     condition = action_types.describe("condition")
-    assert "regex" not in condition["params"]["operator"]["in"] and "Unknown operator" in condition["note"]
+    assert condition["params"]["operator"]["in"] == ["eq", "neq", "sw", "ew", "ct", "nct", "gt", "gte", "lt", "lte"]
+    assert "Unknown operator" in condition["note"] and "nex" not in condition["note"]
     assert action_types.describe("text_map")["params"]["operator"]["in"][:2] == ["eq", "neq"]
     database = action_types.describe("database")
     assert "whdb" in database["params"]["type"]["in"] and "db_id" in database["params"]

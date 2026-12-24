@@ -14,9 +14,11 @@ import respx
 from services import request_service
 from services.request_service import RequestService
 from utils.email_extract import (
+    anchor_labels,
     auth_link_score,
     combined_request_text,
     extract_auth_links,
+    extract_html_title,
     extract_urls,
     extract_verification_codes,
     normalize_url,
@@ -164,6 +166,10 @@ def test_extract_auth_links_keeps_mailchimp_confirm_and_asset_query_params() -> 
         ("zip code 90210. Enter 442211 to continue", ["442211"]),
         ("Your sort code is 12-34-56", []),
         ("<h1>847 291</h1>", ["847291"]),
+        # "Not Outlook" blocks of email builders end in this comment, here between sentence and code.
+        ("<!--[if !mso]><!--><p>Your code is:</p><!--<![endif]--><p>4821</p>", ["4821"]),
+        ("<p>Your code is:</p><!-- hidden --><p>4821</p>", ["4821"]),
+        ("<p>Your code is 4821. Your code is 4821.</p>", ["4821"]),
     ],
 )
 def test_extract_verification_codes(text: str, expected: list[str]) -> None:
@@ -175,7 +181,43 @@ def test_markup_stripping_is_linear_on_unclosed_tags() -> None:
     assert extract_verification_codes("<script>" * 20000 + "Your code is 847291") == []
     assert extract_verification_codes("<style>" * 20000 + "</style>Your code is 847291") == ["847291"]
     assert extract_verification_codes("<a href=" * 20000 + "Your code is 847291") == ["847291"]
-    assert time.perf_counter() - start < 3.0
+    assert extract_verification_codes("<" * 500000 + " Your code is 847291") == ["847291"]
+    assert extract_verification_codes("<!--" * 100000 + " Your code is 847291") == ["847291"]
+    # Each of these took between seconds and minutes: 4,500 bytes of the first one 20 s.
+    assert anchor_labels("<a/href=x" * 50000 + '<a href="https://x.example/v">Verify</a>') == {"https://x.example/v": "Verify"}
+    assert anchor_labels('<a href="https://x.example/v">' * 20000) == {}
+    assert anchor_labels("<a href='https://x.example/v" * 20000) == {}
+    assert extract_verification_codes("<script " * 50000 + "Your code is 847291") == ["847291"]
+    assert extract_html_title("<title " * 50000) is None
+    assert len(extract_verification_codes(" ".join(f"code {n}" for n in range(100000, 150000)))) == 50000
+    assert time.perf_counter() - start < 30  # a second here; a busy machine takes several
+
+
+def test_a_huge_numeric_entity_does_not_break_code_extraction() -> None:
+    # int() raises ValueError above 4300 digits, which made the email unreadable.
+    assert extract_verification_codes("Your code is 847291 &#" + "9" * 5000 + ";") == ["847291"]
+    assert extract_verification_codes("Your code is &#56;47291") == ["847291"]
+
+
+@pytest.mark.parametrize(
+    "markup,labels",
+    [
+        ('<a href="https://x.example/v?a=1&amp;b=2">Verify <b>your</b> email</a>', {"https://x.example/v?a=1&b=2": "Verify your email"}),
+        ("<a class=b href='https://x.example/2'>Log in</a>", {"https://x.example/2": "Log in"}),
+        ("<A HREF=https://x.example/3 target=_blank>Open</A >", {"https://x.example/3": "Open"}),
+        ('<a href="https://x.example/4"><img src="i.png"></a>', {}),
+        ('<a href="https://x.example/5">one</a><a href="https://x.example/6">two</a>', {"https://x.example/5": "one", "https://x.example/6": "two"}),
+        ('<a data-href="https://x.example/no" href="https://x.example/7">seven</a>', {"https://x.example/7": "seven"}),
+        ('<a href="mailto:a@x.example">Mail us</a>', {}),
+        ('<a href="https://x.example/8">' + "x" * 401 + "</a>", {}),
+        # Not closed: the next anchor ends it, as in a browser.
+        ('<a href="https://x.example/9">Verify <p><a href="https://x.example/10">Help</a>', {"https://x.example/9": "Verify", "https://x.example/10": "Help"}),
+        ('<a href="https://x.example/11">Verify <a name="_GoBack"></a>your email</a>', {"https://x.example/11": "Verify"}),
+        ('<a href="https://x.example/12">Verify<!--<![endif]--></a>', {"https://x.example/12": "Verify"}),
+    ],
+)
+def test_anchor_labels(markup: str, labels: dict[str, str]) -> None:
+    assert anchor_labels(markup) == labels
 
 
 # --- follow_email_link selection ------------------------------------------

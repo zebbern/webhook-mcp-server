@@ -34,13 +34,13 @@ Security helper tools (SSRF, XSS, canary tokens) are for **authorized testing on
 
 ```bash
 # Using uvx (recommended - no install needed)
-uvx webhook-mcp-server==3.0.0
+uvx webhook-mcp-server==3.0.1
 
 # Or install via pip
-pip install webhook-mcp-server==3.0.0
+pip install webhook-mcp-server==3.0.1
 ```
 
-Use `3.0.0` or newer. `2.1.3` does not start on MCP 2.0; 3.0 renames a few tools (see [Upgrading from 2.x](#upgrading-from-2x)).
+Use `3.0.1` or newer. `2.1.3` does not start on MCP 2.0; 3.0 renames a few tools (see [Upgrading from 2.x](#upgrading-from-2x)).
 
 ### VS Code / GitHub Copilot
 
@@ -52,7 +52,7 @@ Add to `.vscode/mcp.json`:
     "webhook-mcp-server": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["webhook-mcp-server==3.0.0"]
+      "args": ["webhook-mcp-server==3.0.1"]
     }
   }
 }
@@ -67,7 +67,7 @@ Add to `.cursor/mcp.json` (project) or your user MCP config:
   "mcpServers": {
     "webhook-mcp-server": {
       "command": "uvx",
-      "args": ["webhook-mcp-server==3.0.0"]
+      "args": ["webhook-mcp-server==3.0.1"]
     }
   }
 }
@@ -82,7 +82,7 @@ Add to `claude_desktop_config.json`:
   "mcpServers": {
     "webhook-mcp-server": {
       "command": "uvx",
-      "args": ["webhook-mcp-server==3.0.0"]
+      "args": ["webhook-mcp-server==3.0.1"]
     }
   }
 }
@@ -192,7 +192,7 @@ If the request to a verification link completes and then redirects somewhere tha
 
 ## Tools Reference
 
-Everything works without an account on anonymous 7-day URLs. With `WEBHOOK_SITE_API_KEY` set, URLs are permanent and the account tools unlock the features of your plan. Every `webhook_token` accepts the UUID, an alias, a pasted `https://webhook.site/...` URL or the inbox address. Full parameters for each tool: [docs/TOOLS.md](docs/TOOLS.md).
+Without an account, URLs last 7 days, and webhook.site may let you create only one a day until you verify your IP address; its error message has the link. With `WEBHOOK_SITE_API_KEY` set, URLs are permanent and the account tools unlock the features of your plan. Every `webhook_token` accepts the UUID, an alias, a pasted `https://webhook.site/...` URL or the inbox address. Full parameters for each tool: [docs/TOOLS.md](docs/TOOLS.md).
 
 <!-- tools:start -->
 
@@ -210,7 +210,7 @@ Everything works without an account on anonymous 7-day URLs. With `WEBHOOK_SITE_
 | --- | --- |
 | `create_webhook` | Create a disposable inbox to sign up on a website: HTTP URL, temp email, DNS. |
 | `configure_webhook` | Create a webhook with custom settings, or update one (pass webhook_token). |
-| `get_webhook_info` | Show a webhook's settings, expiry, request count and every address. |
+| `get_webhook_info` | Show a webhook's settings, expiry, last request time and every address. |
 | `get_webhook_email` | Return the temp inbox to sign up, verify, magic-link, or reset a password. |
 | `list_webhooks` | List the webhooks (URLs / inboxes) in the account. Needs WEBHOOK_SITE_API_KEY. |
 | `delete_webhook` | Permanently delete a webhook and every captured request/email. |
@@ -220,13 +220,13 @@ Everything works without an account on anonymous 7-day URLs. With `WEBHOOK_SITE_
 | Tool | What it does |
 | --- | --- |
 | `send_requests` | Send one JSON body (data) or several (payloads) to the webhook URL to test capture. |
-| `get_webhook_requests` | List captured HTTP, email, or DNS events for a webhook, one page at a time. |
+| `get_webhook_requests` | List captured HTTP, email, or DNS events for a webhook, newest first. |
 | `search_requests` | Search captured events by method, body text, headers, type, or date. |
 | `get_request` | Return one captured event: the newest by default, or request_id. |
 | `update_request` | Attach a note to a captured request, or set its dynamic response. |
 | `download_request_file` | Download an uploaded file or email attachment (base64) by its file_id. |
 | `delete_request` | Delete one captured HTTP, email, or DNS event by request id. |
-| `delete_all_requests` | Clear captured events on a webhook, optionally by date or search query. |
+| `delete_all_requests` | Clear captured events on a webhook: all, or by type, date or search query. |
 | `export_webhook_data` | Full dump of captured events with HTML and untruncated bodies, as JSON or CSV. |
 
 #### Real-time
@@ -301,11 +301,17 @@ If you already have a token, `get_webhook_email` returns the same inbox.
 ```json
 // Response from wait_for_email
 {
-  "email_received": true,
-  "subject": "Password Reset Request",
-  "from": "noreply@example.com",
-  "auth_links": ["https://example.com/reset?token=xyz789"],
-  "verification_codes": ["847291"]
+  "success": true,
+  "message": "Email received: Password Reset Request",
+  "email": {
+    "uuid": "3a8fd574-...",
+    "from": "noreply@example.com",
+    "subject": "Password Reset Request",
+    "auth_links": ["https://example.com/reset?token=xyz789"],
+    "verification_codes": ["847291"]
+  },
+  "waited": true,
+  "source": "socket"
 }
 ```
 
@@ -314,21 +320,24 @@ If you already have a token, `get_webhook_email` returns the same inbox.
 ```json
 // get_webhook_requests(webhook_token, since=<next_since from the previous call>)
 {
-  "requests": [ ... only what arrived after the cursor ... ],
+  "requests": [ ... only what arrived after the cursor, oldest first ... ],
   "next_since": 1788472548944304
 }
 ```
 
+Any listing gives the first cursor; it is `0` when the inbox is still empty. If you page through that listing, keep the one from page 1.
+
 ### SSRF Testing Payload
 
 ```json
-// Response from generate_oob_payloads(kind="ssrf")
+// Response from generate_oob_payloads(kind="ssrf", identifier="ssrf-test")
 {
-  "payloads": {
-    "http": "https://webhook.site/token?id=ssrf-test",
-    "dns": "ssrf-test.token.dnshook.site",
-    "ip_decimal": "http://2130706433/token",
-    "ip_hex": "http://0x7f000001/token"
+  "callback_payloads": {
+    "https_url": "https://webhook.site/{token}?id=ssrf-test",
+    "dns_payload": "ssrf-test.{token}.dnshook.site"
+  },
+  "local_bypass_examples": {
+    "decimal_ip": "http://2130706433/{token}?id=ssrf-test"
   }
 }
 ```
@@ -378,8 +387,8 @@ Layout: `server.py` (entry point and lifespan), `handlers/tools.py` (tool regist
 ## Requirements
 
 - Python 3.10+
-- `mcp >= 2.0.0`
-- `httpx >= 0.26.0`, `httpcore >= 1.0.0`, `anyio >= 4.0.0`
+- `mcp >= 2.0.0, < 3`
+- `httpx >= 0.26.0, < 1`, `httpcore >= 1.0.0`, `anyio >= 4.0.0`
 - `python-socketio[asyncio_client] >= 5.11.0` (real-time waiting; the tools fall back to polling without it)
 
 ---

@@ -2,7 +2,7 @@
 
 Starts ``server.py`` as a subprocess, talks to it over stdio with the official MCP
 client (so schemas, serialization and the lifespan run exactly as a client sees
-them), calls all 28 tools with real side effects, and deletes everything it made.
+them), calls every tool with real side effects, and deletes everything it made.
 
 Usage:
     WEBHOOK_SITE_API_KEY=... python scripts/live_tool_check.py [--record DIR]
@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -91,7 +92,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
     cleanup: list[tuple[str, dict[str, Any]]] = []
 
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-        await session.initialize()
+        init = await session.initialize()
         c = Check(session)
         tools = await session.list_tools()
         names = sorted(t.name for t in tools.tools)
@@ -100,6 +101,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
         try:
             status = await c.call("server_status")
             c.expect(status.get("account", {}).get("authenticated") is True and status.get("realtime_socket") == "connected", "server_status sees key, account and socket", json.dumps(status.get("account")))
+            version = init.server_info.version
+            c.expect(bool(version) and version == status.get("version"), "initialize names the version of the server", repr(version))
 
             # --- webhooks -----------------------------------------------------
             a = await c.call("create_webhook")
@@ -148,6 +151,12 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 c.expect(any(g.get("id") == group_id for g in groups.get("groups", [])), "manage_groups list shows the group", "")
 
             # --- requests -------------------------------------------------------
+            empty = await c.call("get_request", webhook_token=token_a)
+            c.expect(empty.get("request", "missing") is None, "get_request on a URL that got nothing yet", empty.get("message", ""))
+            unknown = await c.call("get_request", expect_success=False, webhook_token=str(uuid.uuid4()))
+            c.expect("not found" in unknown.get("message", ""), "get_request on a URL that does not exist is an error", unknown.get("message", ""))
+            nowhere = await c.call("send_requests", expect_success=False, webhook_token=str(uuid.uuid4()), data={"event": "lost"})
+            c.expect("Sent 0/1" in nowhere.get("message", "") and "not found" in nowhere["message"], "send_requests to a URL that does not exist is an error", nowhere.get("message", ""))
             await c.call("send_requests", webhook_token=token_a, data={"event": "one", "link": "https://example.com/verify?token=abc&u=1"}, headers={"X-Check": "1"})
             multi = await c.call("send_requests", webhook_token=token_a, payloads=[{"n": 1}, {"n": 2}], method="PUT", delay_ms=100)
             c.expect(multi.get("success_count") == 2, "send_requests PUT x2", str(multi.get("results", ""))[:80])
@@ -159,6 +168,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(len(page.get("requests", [])) == 2 and page.get("pagination", {}).get("is_last_page") is False, "get_webhook_requests page 1 of many", json.dumps(page.get("pagination")))
             page2 = await c.call("get_webhook_requests", webhook_token=token_a, limit=2, page=2)
             c.expect(len(page2.get("requests", [])) >= 1, "get_webhook_requests page 2", f"{len(page2.get('requests', []))} items")
+            order = [r["sorting"] for r in page["requests"] + page2["requests"]]
+            c.expect(bool(page["requests"][0].get("attachments")) and order == sorted(order, reverse=True), "get_webhook_requests lists the newest first (the upload)", str(order))
 
             found = await c.call("search_requests", webhook_token=token_a, query="method:PUT", limit=10)
             c.expect(found.get("total_found") == 2 and all(r["method"] == "PUT" for r in found["requests"]), "search_requests method:PUT", f"{found.get('total_found')} found")
@@ -178,21 +189,41 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
 
             links = await c.call("extract_links_from_request", webhook_token=token_a, request_id=None)
             noted = await c.call("update_request", webhook_token=token_a, request_id=file_req["uuid"], note="checked by live_tool_check")
-            c.expect(noted.get("note") == "checked by live_tool_check", "update_request stored the note", noted.get("note_path", ""))
+            for _ in range(5):  # webhook.site shows a new note after about a second
+                await asyncio.sleep(1)
+                shown = (await c.call("get_request", webhook_token=token_a, request_id=file_req["uuid"])).get("request") or {}
+                if shown.get("note"):
+                    break
+            c.expect(shown.get("note") == "checked by live_tool_check", "get_request shows the note of update_request", noted.get("note_path", ""))
+            no_request = await c.call("update_request", expect_success=False, webhook_token=token_a, request_id=str(uuid.uuid4()), note="lost")
+            c.expect('(Request "' in no_request.get("message", ""), "a note on an unknown request says which one", no_request.get("message", "")[-90:])
 
-            # dynamic response: token listens 5s, we answer the pending request
+            # dynamic response: token listens 5s, we answer the pending request (no socket listener attached)
             await c.call("configure_webhook", webhook_token=token_a, listen=5)
 
             async def slow_post() -> httpx.Response:
                 async with httpx.AsyncClient(timeout=30) as http:
                     return await http.post(f"{SITE}/{token_a}", json={"dynamic": True})
 
-            pending = asyncio.create_task(slow_post())
-            await asyncio.sleep(1.5)
-            newest = await c.call("get_request", webhook_token=token_a)
-            answered = await c.call("update_request", webhook_token=token_a, request_id=newest["request"]["uuid"], response_content="answered dynamically", response_status=299)
-            response = await pending
-            c.expect(answered.get("response_api_status") is not None, "update_request set-response accepted by the API", f"api_status={answered.get('response_api_status')}; caller (no CLI attached) got {response.status_code}")
+            async def answer_held(sending: Any) -> tuple[dict[str, Any], Any]:
+                """Answer a request that the URL holds, and return what its sender got."""
+                pending = asyncio.create_task(sending)
+                for _ in range(10):  # until the held request is there: sending it takes a while on a busy machine
+                    await asyncio.sleep(0.5)
+                    newest = (await c.call("get_request", webhook_token=token_a))["request"]["uuid"]
+                    if newest not in seen:
+                        break
+                seen.add(newest)
+                reply = await c.call("update_request", webhook_token=token_a, request_id=newest, response_content="answered dynamically", response_status=299)
+                return reply, await pending
+
+            seen = {latest["request"]["uuid"]}
+            answered, response = await answer_held(slow_post())
+            c.expect(answered.get("response_delivered") is True and response.status_code == 299 and response.text == "answered dynamically", "update_request answered the held request", f"api_status={answered.get('response_api_status')}; caller got {response.status_code} {response.text[:30]!r}")
+            answered, sent = await answer_held(c.call("send_requests", webhook_token=token_a, data={"dynamic": "tool"}))
+            c.expect(answered.get("response_delivered") is True and [entry.get("status_code") for entry in sent.get("results", [])] == [299], "send_requests counts a request as sent that was answered through Set Response", sent.get("message", ""))
+            too_late = await c.call("update_request", webhook_token=token_a, request_id=answered["request_id"], response_content="too late")
+            c.expect(too_late.get("response_delivered") is False, "update_request says when nobody is waiting any more", f"api_status={too_late.get('response_api_status')}")
             await c.call("configure_webhook", webhook_token=token_a, listen=0)
 
             # --- custom actions + email flow ----------------------------------
@@ -214,6 +245,16 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 c.expect(queued.get("action", {}).get("queue_id") == queue_id, "custom action attached to a queue profile", str(queued.get("action", {}).get("queue_id")))
             rejected = await c.call("manage_custom_actions", expect_success=False, webhook_token=token_a, action="create", type="http", parameters={})
             c.expect("url" in rejected.get("message", ""), "manage_custom_actions validates required params before calling the API", rejected.get("message", "")[:80])
+            # Disabled, so that no request meets the second one if webhook.site saves it without parameters.
+            misspelt, newer = [
+                await c.call("manage_custom_actions", expect_success=expected, webhook_token=token_a, action="create", type=type_, order=9, parameters={}, disabled=True)
+                for type_, expected in (("send_mail", False), ("google_sheets_find_row", None))
+            ]
+            c.expect("Did you mean: send_email" in misspelt.get("message", ""), "an action type webhook.site refuses is answered with a similar one", misspelt.get("message", ""))
+            said = [answer.get("message", "").split(" The reference has no")[0] for answer in (misspelt, newer)]
+            c.expect(said[0] != said[1], "webhook.site knows an action type that is newer than the reference", newer.get("message", ""))
+            if newer.get("action"):
+                await c.call("manage_custom_actions", webhook_token=token_a, action="delete", action_id=newer["action"]["uuid"])
             guard = await c.call("manage_custom_actions", webhook_token=token_a, action="create", type="condition", order=1, parameters={"input": "$request.type$", "operator": "neq", "value": "web", "action": "stop"})
             log_action = await c.call("manage_custom_actions", webhook_token=token_a, action="create", type="log", order=2, parameters={"text": "seen $request.method$"}, name="live check log")
             c.expect(log_action.get("action", {}).get("name") == "live check log", "manage_custom_actions create stores the name", str(log_action.get("action", {}).get("name")))
@@ -227,8 +268,16 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             after_update = await c.call("manage_custom_actions", webhook_token=token_a, action="list")
             renamed = next((a for a in after_update.get("actions", []) if a.get("uuid") == log_id), {})
             c.expect(renamed.get("name") == "live check log", "manage_custom_actions update keeps the name (a bare PUT drops it)", str(renamed.get("name")))
+            kept = await c.call("manage_custom_actions", webhook_token=token_a, action="create", type="set_variable", order=4, parameters={"name": "kept", "value": "before"})
+            kept_id = kept.get("action", {}).get("uuid")
+            await c.call("manage_custom_actions", webhook_token=token_a, action="update", action_id=kept_id, parameters={"value": "after"})
+            chain = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="log", order=8, parameters={"text": "kept is $kept$"}, request_id=file_req["uuid"])
+            c.expect("kept is after" in json.dumps(chain.get("result", {})), "updating one parameter keeps the others, and test runs the saved actions too", json.dumps(chain.get("result", {}).get("output", {}))[-90:])
+            await c.call("manage_custom_actions", webhook_token=token_a, action="delete", action_id=kept_id)
             regex_cond = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="conditions", parameters={"conditions": [{"input": "abc123", "operator": "regex", "value": "/^[a-z]+\\d+$/"}], "mode": "all", "action": "noop"}, request_id=file_req["uuid"])
             c.expect("1 of 1 conditions matched" in json.dumps(regex_cond.get("result", {})), "conditions action accepts the regex operator", json.dumps(regex_cond.get("result", {}))[:80])
+            empty_cond = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="condition", parameters={"input": "", "operator": "eq", "value": "", "action": "noop"}, request_id=file_req["uuid"])
+            c.expect("evaluated to YES" in json.dumps(empty_cond.get("result", {})), "condition compares with an empty text", json.dumps(empty_cond.get("result", {}))[:120])
             math_var = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="set_variable", parameters={"name": "m", "value": "round(1 + 2.5, 0)", "mode": "math"}, request_id=file_req["uuid"])
             c.expect('set to \\"4\\"' in json.dumps(math_var.get("result", {})), "set_variable math mode evaluates the expression", json.dumps(math_var.get("result", {}))[:80])
             script_ref = await c.call("manage_custom_actions", action="script_reference", search="json")
@@ -243,7 +292,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             )
 
             async def trigger() -> None:
-                await asyncio.sleep(1)
+                await asyncio.sleep(6)  # after the first look at the list, which could find it too
                 await c.call("send_requests", expect_success=None, webhook_token=token_a, data={"trigger": "mail"})
 
             task = asyncio.create_task(trigger())
@@ -275,7 +324,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
 
             # --- wait_for_request over the socket --------------------------------
             async def fire() -> None:
-                await asyncio.sleep(1)
+                await asyncio.sleep(6)
                 await c.call("send_requests", expect_success=None, webhook_token=token_a, data={"ping": time.time()})
 
             task = asyncio.create_task(fire())
@@ -299,6 +348,9 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(dns_hit.get("request", {}).get("type") == "dns" and bool(dns_hit["request"].get("method")), "wait_for_request captured a DNSHook lookup", f"source={dns_hit.get('source')} record={dns_hit.get('request', {}).get('method')}")
             dns_found = await c.call("search_requests", webhook_token=token_a, request_type="dns")
             c.expect(dns_found.get("total_found", 0) >= 1, "search_requests request_type=dns", f"{dns_found.get('total_found')} found")
+            web_puts = await c.call("search_requests", webhook_token=token_a, request_type="web", query="method:PUT")
+            dns_puts = await c.call("search_requests", webhook_token=token_a, request_type="dns", query="method:PUT")
+            c.expect(web_puts.get("total_found") == 2 and dns_puts.get("total_found") == 0, "search_requests needs request_type and query to match", f"web={web_puts.get('total_found')} dns={dns_puts.get('total_found')}")
 
             # --- token settings that change behaviour ----------------------------------
             cloned = await c.call("configure_webhook", clone_from=token_b)
@@ -309,15 +361,75 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             if quiet.get("token"):
                 created_tokens.append(quiet["token"])
                 await c.call("send_requests", webhook_token=quiet["token"], data={"stored": False})
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(2)
                 stored = await c.call("get_webhook_requests", webhook_token=quiet["token"])
                 c.expect(stored.get("total_requests") == 0, "request_limit=0 stores nothing", f"{stored.get('total_requests')} stored")
+                await c.call("manage_custom_actions", webhook_token=quiet["token"], action="create", type="rate_limit", order=1, parameters={"period": 60, "count": 1})
+                limited = await c.call("send_requests", expect_success=False, webhook_token=quiet["token"], payloads=[{"n": 1}, {"n": 2}])
+                c.expect("Sent 1/2" in limited.get("message", "") and "rate limited" in limited["message"], "send_requests says when a rate_limit action blocked a request", limited.get("message", ""))
             await c.call("configure_webhook", webhook_token=token_a, actions=False)
             await c.call("send_requests", webhook_token=token_a, data={"actions": "off"})
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(2)
             silent = await c.call("get_request", webhook_token=token_a)
-            c.expect(not silent.get("request", {}).get("custom_action_output"), "actions=false skips custom actions", "")
+            with_actions = await c.call("get_request", webhook_token=token_a, request_id=waited["request"]["uuid"])
+            on, off = (answer["request"].get("custom_action_output") for answer in (with_actions, silent))
+            c.expect(bool(on) and not off, "actions=false skips custom actions", f"on={str(on)[:60]} off={off}")
             await c.call("configure_webhook", webhook_token=token_a, actions=True)
+            # On token_b, because a queued action such as the one of token_a replaces what the others printed.
+            broken = await c.call("manage_custom_actions", webhook_token=token_b, action="create", type="script", order=1, parameters={"script": "echo('before')\nx = 5 + \"4\""})
+            broken_id = broken.get("action", {}).get("uuid")
+            await c.call("send_requests", webhook_token=token_b, data={"script": "fails"})
+            await asyncio.sleep(2)
+            failed = (await c.call("get_request", webhook_token=token_b)).get("request") or {}
+            printed = failed.get("custom_action_output", {}).get(broken_id, "")
+            c.expect(failed.get("custom_action_errors") == [broken_id] and printed.startswith("before\nCannot use operator"), "get_request shows what a custom action printed and why it failed", repr(printed))
+
+            # webhook.site stores a condition it will not look at, and the action behind it then runs every time.
+            async def printed_by(action_id: str) -> str | None:
+                await c.call("send_requests", webhook_token=token_b, data={"for": "the condition"})
+                await asyncio.sleep(2)
+                answer = await c.call("get_request", webhook_token=token_b)
+                return ((answer.get("request") or {}).get("custom_action_output") or {}).get(action_id)
+
+            fails = {"conditions": [{"input": "a", "operator": "eq", "value": "b"}], "mode": "all", "action": "noop"}
+            gate = await c.call("manage_custom_actions", webhook_token=token_b, action="create", type="conditions", order=2, parameters=fails)
+            gate_id = gate.get("action", {}).get("uuid", "")
+            gated = await c.call("manage_custom_actions", webhook_token=token_b, action="create", type="log", order=3, parameters={"text": "ran"}, condition=gate_id.upper())
+            gated_id = gated.get("action", {}).get("uuid", "")
+            refusals = [
+                (await c.call("manage_custom_actions", expect_success=False, webhook_token=token_b, action="create", type="log", order=order, parameters={"text": "x"}, condition=condition)).get("message", "")
+                for order, condition in ((2, gate_id), (4, broken_id), (4, str(uuid.uuid4())))
+            ]
+            unusable = [
+                (await c.call("manage_custom_actions", expect_success=False, webhook_token=token_b, action="test", type=type_, parameters=parameters)).get("message", "")
+                for type_, parameters in (
+                    ("condition", {"input": "$request.method$", "operator": "ex", "value": "x", "action": "stop"}),
+                    ("conditions", {**fails, "mode": "any"}),
+                    ("http", {"url": "https://example.com/", "headers": {"X-A": "1"}}),
+                )
+            ]
+            c.expect("not 'ex'" in unusable[0] and "not 'any'" in unusable[1] and "headers as text" in unusable[2], "parameters webhook.site saves but cannot use are refused", " | ".join(unusable)[:200])
+            wanted = ("needs a lower order", "is a script action", "is no action of this webhook")
+            c.expect(all(why in message for why, message in zip(wanted, refusals, strict=True)), "a condition webhook.site would ignore is refused", " | ".join(refusals)[:200])
+            held = await printed_by(gated_id)
+            disabled = await c.call("manage_custom_actions", webhook_token=token_b, action="update", action_id=gate_id, disabled=True)
+            unheld = await printed_by(gated_id)
+            removed = await c.call("manage_custom_actions", webhook_token=token_b, action="delete", action_id=gate_id)
+            left = await printed_by(gated_id)
+            c.expect(held == "Skipped action due to condition" and unheld == left == "ran", "an action runs every time once its condition is disabled or deleted", f"{held!r}, {unheld!r}, {left!r}")
+            told = [answer.get("ignored_conditions", {}).get(gated_id, "") for answer in (gated, disabled, removed)]
+            c.expect(not told[0] and "is disabled" in told[1] and "is no action" in told[2], "the update and the delete say so", str(told))
+            in_place = await c.call("manage_custom_actions", webhook_token=token_b, action="test", type="log", parameters={"text": "in its place"}, action_id=gated_id)
+            output = in_place.get("result", {}).get("output", {})
+            c.expect(output.get(gated_id) == ["in its place"], "test runs the given action in place of the saved one", str(output)[:120])
+            misplaced = await c.call("manage_custom_actions", expect_success=False, webhook_token=token_b, action="test", type="log", parameters={"text": "x"}, action_id=gate_id)
+            c.expect("No custom action" in misplaced.get("message", ""), "test in place of an unknown action is refused", misplaced.get("message", ""))
+
+            # The tools refuse a row without `value`. Saved past them, it makes the URL answer every request with a 500.
+            # That is not tried here: the people who run webhook.site have to look into such errors.
+            row = {"input": "$request.query.x$", "operator": "ex"}
+            no_value = await c.call("manage_custom_actions", expect_success=False, webhook_token=token_b, action="create", type="conditions", order=9, parameters={"conditions": [row], "mode": "all", "action": "noop"})
+            c.expect("in every row" in no_value.get("message", ""), "an action that would break the URL is refused", no_value.get("message", ""))
             aged = await c.call("delete_all_requests", webhook_token=token_a, date_to="now-7d")
             c.expect(aged.get("success") is True, "delete_all_requests with a date expression", aged.get("message", "")[:60])
 
@@ -336,8 +448,15 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             # --- export ------------------------------------------------------------
             exported = await c.call("export_webhook_data", webhook_token=token_a, limit=200)
             c.expect(exported.get("request_count", 0) >= 6 and any(r.get("html_content") for r in exported.get("requests", [])), "export_webhook_data json includes html", f"{exported.get('request_count')} rows")
+            printed = [r["custom_action_output"] for r in exported.get("requests", []) if r.get("custom_action_output")]
+            c.expect(bool(printed), "export_webhook_data json includes custom action output", f"{len(printed)} requests, {str(printed[:1])[:80]}")
+            c.expect("checked by live_tool_check" in [r.get("note") for r in exported.get("requests", [])], "export_webhook_data json includes notes", "")
             csv = await c.call("export_webhook_data", webhook_token=token_a, format="csv")
-            c.expect(csv.get("csv", "").startswith("uuid,"), "export_webhook_data csv", f"{csv.get('request_count')} rows")
+            c.expect(csv.get("csv", "").startswith("uuid,") and csv.get("request_count") == exported.get("request_count"), "export_webhook_data csv counts the same requests", f"{csv.get('request_count')} rows, {csv.get('csv', '').count(chr(10))} lines")
+            failed_ids = [r.get("custom_action_errors") for r in exported.get("requests", [])]
+            c.expect("format=json" in csv.get("custom_action_errors_note", "") and not any(failed_ids), "export_webhook_data csv says that Array is no error", f"json: {failed_ids}"[:120])
+            few = await c.call("export_webhook_data", webhook_token=token_a, format="csv", limit=2)
+            c.expect(few.get("request_count") == 2 and few.get("truncated") is True and few.get("total") == exported.get("request_count"), "export_webhook_data csv says when the limit left requests out", f"{few.get('request_count')} of {few.get('total')}")
             # The export endpoint allows 3 calls a minute; the 4th must fail with a clear wait, not hang.
             limited = None
             for _ in range(3):
@@ -355,16 +474,21 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 vars_ = await c.call("manage_global_variables", action="list", search="mcp_live_check")
                 c.expect(any(v.get("id") == var_id and v.get("value") == "2" for v in vars_.get("variables", [])), "manage_global_variables list reflects update", "")
 
-            tpl = await c.call("manage_templates", action="create", name=f"mcp-check-{token_a[:6]}", actions=[{"type": "log", "order": 1, "parameters": {"text": "tpl"}}], variables=[{"name": "example", "value": "1"}])
+            bad_tpl = await c.call("manage_templates", expect_success=False, action="create", name=f"mcp-check-{token_a[:6]}", actions=[{"type": "conditions", "order": 1, "parameters": {"conditions": [row], "mode": "all", "action": "noop"}}])
+            c.expect("in every row" in bad_tpl.get("message", ""), "manage_templates refuses actions with unusable parameters", bad_tpl.get("message", ""))
+            tpl = await c.call("manage_templates", action="create", name=f"mcp-check-{token_a[:6]}", actions=[{"type": "log", "order": 1, "parameters": {"text": "tpl"}}, {"type": "stop", "order": 2, "parameters": {}}], variables=[{"name": "example", "value": "1"}])
             tpl_id = tpl.get("template", {}).get("id")
             if tpl_id:
                 cleanup.append(("manage_templates", {"action": "delete", "template_id": tpl_id}))
                 await c.call("manage_templates", action="update", template_id=tpl_id, name=f"mcp-check-{token_a[:6]}-2")
                 tpls = await c.call("manage_templates", action="list")
                 mine = next((t for t in tpls.get("templates", []) if t.get("id") == tpl_id), {})
-                c.expect(mine.get("name", "").endswith("-2") and len(mine.get("actions") or []) == 1, "manage_templates update kept name and actions", f"name={mine.get('name')} actions={len(mine.get('actions') or [])}")
+                listed = mine.get("actions") or []
+                c.expect(mine.get("name", "").endswith("-2") and len(listed) == 2, "manage_templates update kept name and actions", f"name={mine.get('name')} actions={len(listed)}")
+                same = await c.call("manage_templates", action="update", template_id=tpl_id, actions=listed)
+                c.expect(len(same.get("template", {}).get("actions") or []) == 2, "manage_templates takes the actions as its list returns them", str([step.get("parameters") for step in listed]))
 
-            sched = await c.call("manage_schedules", action="create", name=f"mcp-check-{token_a[:6]}", interval="daily", request_url=f"{SITE}/{token_b}", request_method="GET", timeout=10, require_cert_expiry=30)
+            sched = await c.call("manage_schedules", action="create", name=f"mcp-check-{token_a[:6]}", interval="daily", request_url="https://example.com/", request_method="GET", timeout=10, require_cert_expiry=30)
             c.expect(sched.get("schedule", {}).get("require_cert_expiry") == 30, "manage_schedules require_cert_expiry (undocumented field) persists", str(sched.get("schedule", {}).get("require_cert_expiry")))
             sched_id = sched.get("schedule", {}).get("id")
             if sched_id:
@@ -379,19 +503,19 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 c.expect(any(s.get("id") == sched_id for s in scheds.get("schedules", [])), "manage_schedules list", "")
 
             dbs = await c.call("manage_databases", action="list")
-            db = await c.call("manage_databases", expect_success=None, action="create", name=f"mcp-check-{token_a[:6]}", plan="db-s")
+            db = await c.call("manage_databases", action="create", name=f"mcp-check-{token_a[:6]}", plan="db-s")
             db_id = db.get("database", {}).get("id")
             if db_id:
                 cleanup.append(("manage_databases", {"action": "delete", "database_id": str(db_id)}))
                 q = await c.call("manage_databases", action="query", database_id=str(db_id), query="select 1 as one")
                 c.expect(q.get("result") == [{"one": 1}], "manage_databases query", str(q.get("result")))
+                bound = await c.call("manage_databases", action="query", database_id=str(db_id), query="select ?::text as word", params=["bound"])
+                c.expect(bound.get("result") == [{"word": "bound"}], "manage_databases query binds params", str(bound.get("result")))
                 await c.call("manage_databases", action="update", database_id=str(db_id), name=f"mcp-check-{token_a[:6]}-2")
                 whdb = await c.call("manage_custom_actions", webhook_token=token_a, action="test", type="database", parameters={"type": "whdb", "db_id": db_id, "statement": "select 1 as one", "params": [], "variable_name": "db"}, request_id=file_req["uuid"])
                 whdb_out = " ".join(whdb.get("result", {}).get("output", {}).get("00000000-0000-4000-0000-000000000000", []))
                 whdb_vars = whdb.get("result", {}).get("variables", {})
                 c.expect("Statement executed" in whdb_out and whdb_vars.get("db.0.one") == 1, "database action type=whdb queries a Webhook.site Database", f"{whdb_out[:60]} db.0.one={whdb_vars.get('db.0.one')}")
-            else:
-                c.expect(True, "manage_databases create not available on this plan (reported, not failed)", db.get("message", "")[:80])
 
             users = await c.call("manage_users", action="list")
             me = (users.get("users") or [{}])[0]
@@ -401,24 +525,56 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             # --- URL references and the since cursor -------------------------------
             by_url = await c.call("get_webhook_info", webhook_token=f"{SITE}/{token_a}")
             c.expect(by_url.get("token") == token_a, "webhook_token accepts a pasted webhook.site URL", str(by_url.get("token")))
+            shouted = await c.call("get_request", webhook_token=token_a.upper(), request_id=file_req["uuid"].upper())
+            c.expect((shouted.get("request") or {}).get("uuid") == file_req["uuid"], "ids in upper case are the same ids", shouted.get("message", ""))
             unknown = await c.call("get_webhook_info", expect_success=False, webhook_token="no-such-alias-mcp")
             c.expect("No webhook with alias" in unknown.get("message", ""), "unknown alias is a clear validation error", unknown.get("message", "")[:70])
             page_now = await c.call("get_webhook_requests", webhook_token=token_a, limit=100)
             cursor = page_now.get("next_since")
             c.expect(isinstance(cursor, int), "get_webhook_requests returns next_since", str(cursor))
             httpx.post(f"{SITE}/{token_a}", content="after-cursor", timeout=30)
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(2)
             newer = await c.call("get_webhook_requests", webhook_token=token_a, since=cursor)
             c.expect(len(newer.get("requests", [])) == 1 and newer.get("next_since", 0) > cursor, "since cursor returns only what arrived after it", f"{len(newer.get('requests', []))} newer, next_since={newer.get('next_since')}")
             searched = await c.call("search_requests", webhook_token=token_a, query="method:POST OR method:PUT", since=cursor)
             c.expect(len(searched.get("requests", [])) == 1, "search_requests combines a query with since", f"{len(searched.get('requests', []))} matches")
 
+            # The list shows a burst out of order at first. The cursor must not skip what is still missing.
+            async with httpx.AsyncClient(timeout=30) as sender:
+                await asyncio.gather(*(sender.post(f"{SITE}/{token_a}", content=f"burst-{n}") for n in range(8)))
+            burst = await c.call("get_webhook_requests", webhook_token=token_a, since=newer.get("next_since"))
+            await asyncio.sleep(2)
+            rest = await c.call("get_webhook_requests", webhook_token=token_a, since=burst.get("next_since"))
+            seen = sorted(req["content"] for page in (burst, rest) for req in page.get("requests", []))
+            c.expect(seen == [f"burst-{n}" for n in range(8)], "next_since skips nothing in a burst", f"{len(burst.get('requests', []))} + {len(rest.get('requests', []))} of 8")
+
             # --- deletes ------------------------------------------------------------
+            unreadable = await c.call("delete_all_requests", expect_success=False, webhook_token=token_a, date_to="2020-01-01")
+            c.expect("nothing was deleted" in unreadable.get("message", ""), "delete_all_requests refuses a filter webhook.site cannot read", unreadable.get("message", "")[:80])
+            # Refused before the server counts it, so c.call would shift the numbering of the recordings.
+            typo = await session.call_tool("delete_all_requests", {"webhook_token": token_a, "typ": "dns"})
+            by_type = await c.call("delete_all_requests", webhook_token=token_a, request_type="dns")
+            c.expect(typo.is_error is True and by_type.get("matched", 0) >= 1, "an unknown argument is refused and deletes nothing", f"{typo.content[0].text[:80]} matched={by_type.get('matched')}")
+            no_id = [await c.call("delete_request", expect_success=False, webhook_token=token_a, request_id=wrong) for wrong in (" ", "#3")]
+            await asyncio.sleep(2)
+            dns_left = await c.call("search_requests", webhook_token=token_a, request_type="dns")
+            web_left = await c.call("search_requests", webhook_token=token_a, request_type="web")
+            c.expect(dns_left.get("total_found") == 0 and web_left.get("total_found", 0) > 2, "delete_all_requests by type leaves the other types", f"dns={dns_left.get('total_found')} web={web_left.get('total_found')}")
+            refused = all("nothing was sent" in answer.get("message", "") for answer in no_id)
+            c.expect(refused and web_left.get("total_found", 0) > 2, "a request_id that is not an id deletes nothing", no_id[1].get("message", "")[:80])
             await c.call("delete_request", webhook_token=token_a, request_id=file_req["uuid"])
             bulk = await c.call("delete_all_requests", webhook_token=token_a, query="method:PUT")
             await asyncio.sleep(1)
             after = await c.call("search_requests", webhook_token=token_a, query="method:PUT")
             c.expect(after.get("total_found") == 0, "delete_all_requests removed the PUTs", f"{after.get('total_found')} left")
+            newest = await c.call("get_request", webhook_token=token_a)
+            await c.call("delete_request", webhook_token=token_a, request_id=newest["request"]["uuid"])
+            next_one = (await c.call("get_request", webhook_token=token_a, raw=True)).get("request") or {}
+            still_there = await c.call("get_webhook_requests", webhook_token=token_a, limit=1)
+            c.expect([next_one.get("uuid")] == [r["uuid"] for r in still_there.get("requests", [])] != [newest["request"]["uuid"]], "get_request finds the newest one left after a delete", str(next_one.get("created_at")))
+            await c.call("delete_all_requests", webhook_token=token_a)
+            emptied = await c.call("get_request", webhook_token=token_a)
+            c.expect(emptied.get("request", "missing") is None, "get_request on a URL that was emptied", emptied.get("message", ""))
 
         finally:
             for tool, args in reversed(cleanup):
@@ -430,9 +586,13 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(not left, "cleanup: created tokens deleted", f"left={left}")
 
         if record_dir is not None:
-            from utils.recorder import sanitize
+            from utils.recorder import drop_other_objects, sanitize
 
             calls = sorted(c.calls, key=lambda item: item["seq"])
+            http_log = record_dir / "http.jsonl"
+            exchanges = [json.loads(line) for line in http_log.read_text(encoding="utf-8").splitlines()]
+            drop_other_objects(exchanges, calls)
+            http_log.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in exchanges), encoding="utf-8")
             # Team member names appear as plain arguments (manage_users update); scrub them too.
             names = {
                 user.get("name")
@@ -443,7 +603,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             }
             text = json.dumps({"calls": sanitize(calls)}, indent=1, ensure_ascii=False)
             for name in names:
-                text = text.replace(json.dumps(name)[1:-1], "Recorded User")
+                text = text.replace(json.dumps(name, ensure_ascii=False)[1:-1], "Recorded User")
             (record_dir / "tools.json").write_text(text + "\n", encoding="utf-8")
             print(f"recorded {len(c.calls)} tool calls to {record_dir}")
 

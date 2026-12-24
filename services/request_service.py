@@ -9,13 +9,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import csv
+import io
+import json
 import time
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from typing import Any, Callable
 
+import anyio
 import httpx
 
-from models.schemas import DeleteFilters, SearchFilters, ToolResult, with_since
+from models.schemas import DeleteFilters, SearchFilters, ToolResult, combine_query
 from utils.email_extract import (
     combined_request_text,
     extract_auth_links,
@@ -27,9 +32,12 @@ from utils.email_extract import (
 )
 from utils.http_client import (
     PAGE_SIZE_MAX,
+    RAW_MAX_BYTES,
     WEBHOOK_SITE_API,
+    RawResponse,
     WebhookApiError,
     WebhookHttpClient,
+    api_error,
     pagination_summary,
 )
 from utils.safe_url import (
@@ -53,6 +61,7 @@ SOCKET_POLL_INTERVAL_SECONDS = 10.0
 SOCKET_CONNECT_TIMEOUT_SECONDS = 5.0
 BODY_PREVIEW_CHARS = 2000
 _TRUNCATION_NOTE = "\n...[truncated; use export_webhook_data for the full body]"
+_OUTPUT_TRUNCATION_NOTE = "\n...[truncated; use export_webhook_data for all of it]...\n"
 FOLLOW_TIMEOUT_SECONDS = 15.0
 FOLLOW_MAX_REDIRECTS = 5
 FOLLOW_MAX_BYTES = 65536
@@ -61,7 +70,13 @@ STRONG_AUTH_LINK_SCORE = 3
 RAW_BODY_MAX_BYTES = 262144
 EXPORT_MAX_ITEMS = 10000
 LATEST_RETRY_SECONDS = 1.5
+# The list shows a capture 0.2 to 1.5 s after it was made, and not always in order (seen live).
+VISIBLE_WITHIN_SECONDS = 2.0
 MAX_LISTEN_SECONDS = 10  # the API's cap on how long a request is held for Set Response
+# What Set Response answers in "status". Until late October 2026 it was 3 for delivered and
+# 2 for nobody waiting; since then it is 2 and 1 (both seen live). 2 is read the current way.
+REPLY_DELIVERED = (2, 3)
+REPLY_NOBODY_WAITING = 1
 # Token settings a PUT resets when omitted (same list WebhookService merges).
 TOKEN_SETTINGS_FOR_PUT = (
     "default_status", "default_content", "default_content_type", "timeout", "cors", "alias",
@@ -70,14 +85,59 @@ TOKEN_SETTINGS_FOR_PUT = (
 
 
 def _next_since(data: dict[str, Any], since: int | None) -> int | None:
-    """Cursor for the next incremental call: the newest `sorting` seen, else the one passed in."""
+    """Cursor for the next incremental call: the newest `sorting` seen, else the one passed in.
+
+    With nothing there yet it is 0. Without a cursor the next call would list the newest
+    page, and whatever else had arrived by then would never be returned.
+    """
     values = [req.get("sorting") for req in data.get("data", []) if isinstance(req.get("sorting"), int)]
-    return max(values) if values else since
+    if values:
+        return max(values)
+    return 0 if since is None and not data.get("total") else since
+
+
+def _reply_delivered(answer: dict[str, Any]) -> bool | None:
+    """Whether a Set Response call reached a waiting caller; None for a status we do not know."""
+    status = answer.get("status")
+    if status in REPLY_DELIVERED:
+        return True
+    return False if status == REPLY_NOBODY_WAITING else None
+
+
+def _event_uuid(event: dict[str, Any]) -> str | None:
+    """The captured request a socket event is about ({"request": {"uuid": ...}, "variables": {}})."""
+    return event.get("uuid") or (event.get("request") or {}).get("uuid")
 
 
 def _pagination(data: dict[str, Any], returned: int) -> dict[str, Any]:
     """Pagination summary for a single page of the requests list."""
     return pagination_summary(data, pages_fetched=1, returned=returned, truncated=False)
+
+
+def _refused(body: str | None) -> bool:
+    """Whether the text of an answer is an error of webhook.site itself, or a page of its proxy (seen live).
+
+    Many an API has a text in error.message, so an answer that someone set may as well. "success" tells them apart.
+    """
+    try:
+        answer = json.loads(body or "")
+        return answer["success"] is False and isinstance(answer["error"]["message"], str)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return any(mark in (body or "") for mark in ("<center>nginx</center>", "Webhook.site</title>"))
+
+
+def _may_have_arrived(exc: Exception) -> bool:
+    """Whether webhook.site may have stored a request although its answer does not say so.
+
+    Its proxy answers 502, or the connection just ends, when the status, a header or the delay set for a URL
+    spoils the answer. An answer given through Set Response does not name the request either, and from 400 on
+    it looks like an error. The request was stored each time (seen live).
+    """
+    unusable = (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError, httpx.DecodingError)
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        return isinstance(exc.__cause__, unusable)
+    return status in (502, 503, 504) or not _refused(getattr(exc, "response_body", None))
 
 
 def _proxy_transport(proxy: str) -> httpx.AsyncHTTPTransport:
@@ -92,6 +152,39 @@ def preview_body(value: str | None, limit: int = BODY_PREVIEW_CHARS) -> str | No
     if len(value) <= limit:
         return value
     return value[:limit] + _TRUNCATION_NOTE
+
+
+def _custom_action_results(req: dict[str, Any]) -> dict[str, Any]:
+    """What each custom action printed for a request, by action id, and the ids of the failed ones.
+
+    Long output loses its middle: the last line of a failed action is the reason (seen live).
+    """
+    results: dict[str, Any] = {}
+    output = req.get("custom_action_output")
+    if output:  # {action id: [lines]}, but [] when no action ran
+        half = BODY_PREVIEW_CHARS // 2
+        texts = {action_id: "\n".join(lines) for action_id, lines in output.items()}
+        results["custom_action_output"] = {
+            action_id: text if len(text) <= BODY_PREVIEW_CHARS else text[:half] + _OUTPUT_TRUNCATION_NOTE + text[-half:]
+            for action_id, text in texts.items()
+        }
+    if req.get("custom_action_errors"):
+        results["custom_action_errors"] = req["custom_action_errors"]
+    return results
+
+
+def _csv_row_count(text: str, truncated: bool) -> int:
+    """How many requests a CSV export holds; a body in quotes can contain line breaks.
+
+    Of a truncated export only the whole rows count. With one more character at its end the
+    last row is always an incomplete one, also when the cut fell exactly between two rows.
+    """
+    csv.field_size_limit(RAW_MAX_BYTES)  # 128 KB by default, and a body can have more (seen live)
+    text = text.replace("\0", "")  # an error before Python 3.11, and webhook.site leaves them in
+    if truncated:
+        text += "x"
+    rows = sum(1 for _ in csv.reader(io.StringIO(text, newline="")))
+    return max(rows - (2 if truncated else 1), 0)  # the header is a row too
 
 
 class RequestService:
@@ -132,28 +225,21 @@ class RequestService:
         page: int = 1,
         since: int | None = None,
     ) -> ToolResult:
-        """Get requests sent to a webhook, one page at a time.
+        """Get requests sent to a webhook, newest first, one page at a time.
 
         Args:
             webhook_token: The webhook UUID
             limit: Page size (max 100)
             request_type: Filter by type ('web', 'email', 'dns')
             page: Page number, 1-based
-            since: Only requests newer than this `sorting` cursor (see next_since)
+            since: Only requests newer than this `sorting` cursor (see next_since), oldest first
 
         Returns:
             ToolResult with the requests, a pagination summary and next_since
         """
-        params: dict[str, Any] = {"per_page": limit, "page": page}
-        if request_type:
-            params["query"] = f"type:{request_type}"
-        if since is not None:
-            params["query"] = with_since(params.get("query"), since)
-
-        data = await self._client.get(
-            f"/token/{webhook_token}/requests",
-            params=params,
-        )
+        # Without `sorting` the API answers oldest first (seen live).
+        filters = SearchFilters(request_type=request_type, limit=limit, page=page, since=since)
+        data, next_since = await self._list_page(webhook_token, filters)
 
         requests = [self._format_request(req) for req in data.get("data", [])]
 
@@ -164,7 +250,7 @@ class RequestService:
                 "total_requests": len(requests),
                 "requests": requests,
                 "pagination": _pagination(data, len(requests)),
-                "next_since": _next_since(data, since),
+                "next_since": next_since,
             },
         )
     
@@ -182,11 +268,8 @@ class RequestService:
         Returns:
             ToolResult with matching requests
         """
-        data = await self._client.get(
-            f"/token/{webhook_token}/requests",
-            params=filters.to_params(),
-        )
-        
+        data, next_since = await self._list_page(webhook_token, filters)
+
         requests = [self._format_request(req) for req in data.get("data", [])]
 
         return ToolResult(
@@ -197,9 +280,30 @@ class RequestService:
                 "total_found": len(requests),
                 "requests": requests,
                 "pagination": _pagination(data, len(requests)),
-                "next_since": _next_since(data, filters.since),
+                "next_since": next_since,
             },
         )
+
+    async def _list_page(self, webhook_token: str, filters: SearchFilters) -> tuple[dict[str, Any], int | None]:
+        """One page of captures with nothing missing below its newest one, and the cursor behind it.
+
+        In a burst the list can show a capture before one that was made earlier. A cursor
+        taken at that moment would skip the earlier one for good. So when the newest one is
+        that young, wait until everything made before this call can be seen, and list that.
+        """
+        path = f"/token/{webhook_token}/requests"
+        data = await self._client.get(path, params=filters.to_params())
+        now = self._client.server_time
+        settled = int(((now or 0) - VISIBLE_WITHIN_SECONDS) * 1_000_000)
+        if now is not None and (_next_since(data, None) or 0) > settled:
+            until = now + 1  # the clock has whole seconds
+            await asyncio.sleep(until - now + VISIBLE_WITHIN_SECONDS)
+            try:
+                data = await self._client.get(path, params=replace(filters, until=int(until * 1_000_000)).to_params())
+            except WebhookApiError:
+                # Return what there is, and let the next call repeat the youngest rather than skip one.
+                return data, max(filters.since or 0, settled)
+        return data, _next_since(data, filters.since)
 
     async def get_request(
         self,
@@ -215,23 +319,31 @@ class RequestService:
             raw: Also return the untouched body (text, capped) from the /raw endpoint
 
         Returns:
-            ToolResult with the request, or request=None when the token is empty
+            ToolResult with the request and what custom actions did for it, or request=None
+            when the token exists and is empty
         """
-        path = f"/token/{webhook_token}/request/{request_id or 'latest'}"
+        request_id = request_id or None
         try:
+            path = f"/token/{webhook_token}/request/{request_id or 'latest'}"
             data = await self._get_with_latest_retry(path, retry=request_id is None)
         except WebhookApiError as exc:
-            if exc.status_code == 404 and request_id is None:
+            if exc.status_code != 404 or request_id is not None:
+                raise
+            # `latest` answers 404 for an empty URL, for one that does not exist (any more), and
+            # after the newest request was deleted, even with older ones left (all seen live).
+            # The list tells them apart. For a URL that does not exist it raises the 404 again.
+            page = await self._client.get(f"/token/{webhook_token}/requests", params=SearchFilters(limit=1).to_params())
+            if not page.get("data"):
                 return ToolResult(
                     success=True,
                     message="No requests found for this webhook",
                     data={"request": None},
                 )
-            raise
+            data = page["data"][0]
 
-        payload: dict[str, Any] = {"request": self._format_request(data)}
+        payload: dict[str, Any] = {"request": {**self._format_request(data), **_custom_action_results(data)}}
         if raw:
-            body = await self._client.get_raw(f"{path}/raw", accept="*/*", max_bytes=RAW_BODY_MAX_BYTES)
+            body = await self._raw_body(webhook_token, data["uuid"])  # `latest` may be another request by now
             payload["raw_body"] = body.text
             payload["raw_content_type"] = body.content_type
             payload["raw_truncated"] = body.truncated
@@ -242,7 +354,7 @@ class RequestService:
         )
 
     async def _get_with_latest_retry(self, path: str, retry: bool) -> dict[str, Any]:
-        """GET a request; /request/latest can 404 for a moment right after capture."""
+        """GET a request; it can 404 for a moment right after capture, by id and as `latest`."""
         try:
             return await self._client.get(path)
         except WebhookApiError as exc:
@@ -250,6 +362,17 @@ class RequestService:
                 raise
             await asyncio.sleep(LATEST_RETRY_SECONDS)
             return await self._client.get(path)
+
+    async def _raw_body(self, webhook_token: str, request_id: str) -> RawResponse:
+        """The untouched body of a request. It can 404 for a moment even after the request itself was read (seen live)."""
+        path = f"/token/{webhook_token}/request/{request_id}/raw"
+        try:
+            return await self._client.get_raw(path, accept="*/*", max_bytes=RAW_BODY_MAX_BYTES)
+        except WebhookApiError as exc:
+            if exc.status_code != 404:
+                raise
+            await asyncio.sleep(LATEST_RETRY_SECONDS)
+            return await self._client.get_raw(path, accept="*/*", max_bytes=RAW_BODY_MAX_BYTES)
 
     async def update_request(
         self,
@@ -271,20 +394,22 @@ class RequestService:
                 f"/token/{webhook_token}/request/{request_id}",
                 f"/token/{webhook_token}/requests/{request_id}",
             )
-            last_error: WebhookApiError | None = None
+            error: WebhookApiError | None = None
             for path in note_paths:
                 try:
                     await self._client.put(path, json_data={"note": note})
                     outcome["note"] = note
                     outcome["note_path"] = path
-                    last_error = None
+                    error = None
                     break
                 except WebhookApiError as exc:
-                    last_error = exc
+                    # Of two 404 the first says what is missing, the second always 'Token "token" not found' (seen live).
+                    if error is None or exc.status_code != 404:
+                        error = exc
                     if exc.status_code != 404:
                         break
-            if last_error is not None:
-                outcome["note_error"] = str(last_error)
+            if error is not None:
+                outcome["note_error"] = str(error)
 
         if response_content is not None or response_status is not None or response_headers is not None:
             payload: dict[str, Any] = {}
@@ -298,16 +423,15 @@ class RequestService:
                 f"/token/{webhook_token}/request/{request_id}/response",
                 json_data=payload,
             )
-            # The API answers {"status": 3} when the reply reached a waiting caller and
-            # {"status": 2} when nothing was waiting (verified live).
+            delivered = _reply_delivered(result)
             outcome["response_api_status"] = result.get("status")
-            outcome["response_delivered"] = result.get("status") == 3
-            outcome["response_note"] = (
-                "Delivered to the waiting caller."
-                if result.get("status") == 3
-                else "Nothing was waiting: a request is only held while the token has listen > 0 and a socket "
-                "listener is subscribed. Use respond_to_next_request for that flow."
-            )
+            outcome["response_delivered"] = delivered
+            outcome["response_note"] = {
+                True: "Delivered to the waiting caller.",
+                False: "Nobody was waiting: a request is only held while the token has listen > 0, and only for "
+                "that many seconds. Use respond_to_next_request for that flow.",
+                None: "webhook.site answered with an unknown status; check what the caller received.",
+            }[delivered]
 
         failed = "note_error" in outcome
         return ToolResult(
@@ -377,31 +501,46 @@ class RequestService:
         filters: DeleteFilters | None = None,
     ) -> ToolResult:
         """Delete all requests, optionally filtered.
-        
+
+        A filtered DELETE answers 200 {"status": true} even when webhook.site could not
+        read the filter and removed nothing (seen live: date_to="2026-13-45", or a date
+        without a time). The list endpoint rejects the same filter with a 400, so ask it
+        first; its total is also how many requests are about to go.
+
         Args:
             webhook_token: The webhook UUID
-            filters: Optional DeleteFilters for date range/query
-            
+            filters: Optional DeleteFilters for type/date range/query
+
         Returns:
             ToolResult indicating success/failure
         """
         params = filters.to_params() if filters else {}
-        
+        matched: int | None = None
+        if params:
+            try:
+                listed = await self._client.get(f"/token/{webhook_token}/requests", params={**params, "per_page": 1})
+            except WebhookApiError as exc:
+                if exc.status_code != 400:
+                    raise
+                raise ValidationError(
+                    f"webhook.site cannot read this filter, so nothing was deleted: {params}. "
+                    "Dates are 'yyyy-MM-dd HH:mm:ss' or expressions like now-7d."
+                ) from exc
+            matched = listed.get("total")
+
         status_code = await self._client.delete(
             f"/token/{webhook_token}/request",
             params=params if params else None,
         )
         success = status_code in [200, 204]
-        
-        filter_desc = ""
-        if params:
-            filter_desc = f" matching filters: {params}"
-        
+        done = f"Deleted requests matching {params}: {matched}" if params else "Requests deleted successfully"
+
         return ToolResult(
             success=success,
-            message=f"Requests deleted successfully{filter_desc}" if success else "Failed to delete requests",
+            message=done if success else "Failed to delete requests",
             data={
                 "filters_applied": params if params else "none (all requests)",
+                **({"matched": matched} if params else {}),
                 "status_code": status_code,
             }
         )
@@ -433,6 +572,8 @@ class RequestService:
             # Microsecond creation timestamp; pass the largest one back as `since`.
             "sorting": req.get("sorting"),
         }
+        if req.get("note"):
+            formatted["note"] = preview_body(req["note"])
         if req.get("html_content"):
             formatted["html_omitted"] = True
         attachments = RequestService._attachments(req)
@@ -487,9 +628,6 @@ class RequestService:
             max_val=MAX_TIMEOUT_SECONDS,
         )
 
-        def matches(req: dict[str, Any]) -> bool:
-            return not request_type or req.get("type") == request_type
-
         def found(req: dict[str, Any], waited: bool, source: str) -> ToolResult:
             kind = req.get("type", "unknown")
             message = (
@@ -507,7 +645,7 @@ class RequestService:
         return await self._wait_for_new(
             webhook_token,
             timeout_seconds,
-            matches,
+            request_type,
             found,
             return_existing=return_existing,
             per_page=5,
@@ -520,7 +658,7 @@ class RequestService:
         self,
         webhook_token: str,
         timeout_seconds: int,
-        matches: Callable[[dict[str, Any]], bool],
+        request_type: str | None,
         found: Callable[[dict[str, Any], bool, str], ToolResult],
         *,
         return_existing: bool,
@@ -529,103 +667,124 @@ class RequestService:
         timeout_message: str,
         timeout_data: dict[str, Any],
     ) -> ToolResult:
-        """Shared wait loop: snapshot, socket events when connected, polling backstop."""
-        list_path = f"/token/{webhook_token}/requests"
-        list_params = {"per_page": per_page, "sorting": "newest"}
+        """Shared wait loop: the socket announces, lookups by id read, the list is the backstop.
+
+        The socket names an event before the API can show it. The uuid is kept until the event
+        was read, so it is only passed over for being of another type, and a rate limited list
+        hides nothing: lookups by id still answer then (seen live). Without a socket the list
+        is all there is. The wait never ends without one last look at it.
+        """
+        # The type goes to the API: among the newest events of any kind, a few DNS
+        # lookups (four events each) are enough to hide an email.
+        params = SearchFilters(request_type=request_type, limit=per_page).to_params()
+
+        def matches(req: dict[str, Any]) -> bool:
+            return not request_type or req.get("type") == request_type
+
+        async def newest(wait_out_limit: bool) -> list[dict[str, Any]]:
+            # Sleeping through a rate limit in the middle of a wait would leave the socket unread.
+            data = await self._client.get(f"/token/{webhook_token}/requests", params=params, wait_out_limit=wait_out_limit)
+            return [req for req in data.get("data", []) if matches(req)]
+
+        oldest = 0  # what was made before this is not new
+        limited = 0.0
         try:
-            initial = await self._client.get(list_path, params=list_params)
+            existing = await newest(wait_out_limit=False)
         except WebhookApiError as exc:
-            return ToolResult(success=False, message=f"{init_error}: {exc}", data={"error": str(exc)})
-        initial_requests = initial.get("data", [])
-        if return_existing:
-            for req in initial_requests:
-                if matches(req):
-                    return found(req, False, "existing")
-        seen = {req.get("uuid") for req in initial_requests if req.get("uuid")}
+            if exc.status_code != 429:
+                return ToolResult(success=False, message=f"{init_error}: {exc}", data={"error": str(exc)})
+            # What is already there stays unknown until the limit passes. Tell it by its time then.
+            existing, limited = [], exc.retry_after or 0.0
+            if not return_existing:
+                oldest = int((self._client.server_time or time.time()) * 1_000_000)
+        if return_existing and existing:
+            return found(existing[0], False, "existing")
+        seen = {req.get("uuid") for req in existing}
+        if len(existing) >= per_page:
+            # Older events move up into a full page when newer ones are deleted.
+            oldest = min(req.get("sorting") or 0 for req in existing)
 
+        last_poll = time.monotonic() + limited
         deadline = time.monotonic() + timeout_seconds
+        interval = POLL_INTERVAL_SECONDS
+        announced: dict[str, tuple[float, float]] = {}  # uuid: when to ask for it (again), and the pause after that
+        failures = 0
         waiter = SocketWaiter(webhook_token, self._client.api_key, factory=self._socket_factory)
-        connected = await waiter.start(timeout=min(SOCKET_CONNECT_TIMEOUT_SECONDS, timeout_seconds))
-        interval = SOCKET_POLL_INTERVAL_SECONDS if connected else POLL_INTERVAL_SECONDS
-        last_poll = time.monotonic()
-        retries = 0
-        try:
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                if connected and not waiter.connected:
-                    # The server closed the socket mid-wait: poll at the fast cadence instead.
-                    connected = False
-                    interval = POLL_INTERVAL_SECONDS
-                if connected:
-                    event = await waiter.next(timeout=min(interval, remaining))
-                    if event is not None:
-                        req = await self._resolve_socket_event(
-                            webhook_token, event, seen, matches, list_path, list_params
-                        )
-                        if req is not None:
-                            return found(req, True, "socket")
-                        if time.monotonic() - last_poll < interval:
-                            continue
-                else:
-                    await asyncio.sleep(min(interval, remaining))
 
+        def end() -> float:
+            # What came in time may be readable a little later. Without a socket that can be anything.
+            late = announced or waiter.unread or not waiter.connected
+            return deadline + (VISIBLE_WITHIN_SECONDS if late else 0)
+
+        try:
+            if await waiter.start(timeout=min(SOCKET_CONNECT_TIMEOUT_SECONDS, timeout_seconds)):
+                # What came in until now was announced to nobody. The first poll finds it.
+                last_poll = max(last_poll, time.monotonic())
+            while True:
+                if not waiter.connected:
+                    interval = POLL_INTERVAL_SECONDS
+                pause = max(0.0, min(last_poll + interval, end(), *(at for at, _ in announced.values())) - time.monotonic())
+                if waiter.connected or waiter.unread:
+                    event = await waiter.next(timeout=pause)
+                    uuid = _event_uuid(event) if event else None
+                    if uuid and uuid not in seen:
+                        announced.setdefault(uuid, (0.0, 0.5))
+                else:
+                    await asyncio.sleep(pause)
+
+                for uuid, (at, delay) in list(announced.items()):
+                    if at > time.monotonic():
+                        continue
+                    req = await self._announced_request(webhook_token, uuid)
+                    if req is None:
+                        announced[uuid] = (time.monotonic() + delay, 2 * delay)
+                    elif matches(req):
+                        return found(req, True, "socket")
+                    else:
+                        seen.add(uuid)
+                        del announced[uuid]
+
+                now = time.monotonic()
+                if now < min(last_poll + interval, end()):
+                    continue
+                last_poll = now
                 try:
-                    data = await self._client.get(list_path, params=list_params)
-                    retries = 0
+                    events = await newest(wait_out_limit=now >= end())
                 except WebhookApiError as exc:
-                    retries += 1
-                    if retries >= 3:
+                    failures += exc.status_code != 429  # a rate limit passes, however long the wait
+                    if now >= end() or failures >= 3:
                         return ToolResult(
                             success=False,
-                            message=f"API error during polling (after 3 retries): {exc}",
+                            message=f"API error during polling: {exc}",
                             data={"error": str(exc)},
                         )
-                    await asyncio.sleep(2**retries)
+                    # Put the next poll off instead of sleeping: the socket still announces events.
+                    last_poll = time.monotonic() + (exc.retry_after or 2**failures)
+                    interval = POLL_INTERVAL_SECONDS if exc.status_code == 429 else SOCKET_POLL_INTERVAL_SECONDS
                     continue
-                last_poll = time.monotonic()
-                for req in data.get("data", []):
-                    if req.get("uuid") in seen:
-                        break
-                    if matches(req):
-                        return found(req, True, "poll")
+                for req in events:
+                    if req.get("uuid") not in seen and (req.get("sorting") or oldest) >= oldest:
+                        return found(req, True, "socket" if req.get("uuid") in announced else "poll")
+                existing, failures, interval = events, 0, SOCKET_POLL_INTERVAL_SECONDS
+                if now >= end():  # asked again: something may have been announced during that last look
+                    break
         finally:
             await waiter.close()
 
+        if existing:
+            known = {"request_id": existing[0].get("uuid"), "created_at": existing[0].get("created_at")}
+            timeout_message += (
+                f". One from {known['created_at']} UTC was already there: call again with return_existing=true to get it"
+            )
+            timeout_data = {**timeout_data, "already_there": known}
         return ToolResult(success=False, message=timeout_message, data=timeout_data)
 
-    async def _resolve_socket_event(
-        self,
-        webhook_token: str,
-        event: dict[str, Any],
-        seen: set[str],
-        matches: Callable[[dict[str, Any]], bool],
-        list_path: str,
-        list_params: dict[str, Any],
-    ) -> dict[str, Any] | None:
-        """Turn a socket payload into the full captured request, or None if it is not ours."""
-        uuid = event.get("uuid") or (event.get("request") or {}).get("uuid")
-        if uuid:
-            if uuid in seen:
-                return None
-            seen.add(uuid)
-            try:
-                req = await self._get_with_latest_retry(f"/token/{webhook_token}/request/{uuid}", retry=True)
-            except WebhookApiError:
-                req = event if event.get("uuid") else None
-            return req if req is not None and matches(req) else None
+    async def _announced_request(self, webhook_token: str, uuid: str) -> dict[str, Any] | None:
+        """The event the socket announced, or None while the API cannot show it."""
         try:
-            data = await self._client.get(list_path, params=list_params)
+            return await self._client.get(f"/token/{webhook_token}/request/{uuid}", wait_out_limit=False)
         except WebhookApiError:
             return None
-        for req in data.get("data", []):
-            if req.get("uuid") in seen:
-                break
-            if matches(req):
-                seen.add(req.get("uuid"))
-                return req
-        return None
 
     def _format_email(self, req: dict[str, Any], extract_links: bool) -> dict[str, Any]:
         """Format a captured email request."""
@@ -682,9 +841,6 @@ class RequestService:
             max_val=MAX_TIMEOUT_SECONDS,
         )
 
-        def matches(req: dict[str, Any]) -> bool:
-            return req.get("type") == "email"
-
         def found(req: dict[str, Any], waited: bool, source: str) -> ToolResult:
             email_data = self._format_email(req, extract_links)
             message = (
@@ -701,7 +857,7 @@ class RequestService:
         return await self._wait_for_new(
             webhook_token,
             timeout_seconds,
-            matches,
+            "email",
             found,
             return_existing=return_existing,
             per_page=10,
@@ -788,87 +944,133 @@ class RequestService:
         """Hold the next request and answer it with a chosen response, the way whcli forward does.
 
         Verified live: the API holds an incoming request for the token's `listen`
-        seconds while a socket listener is subscribed, and PUT
-        /request/{id}/response delivers the reply to the waiting caller
-        (Set Response answers {"status": 3} when delivered, 2 when nothing was
-        waiting). `listen` is only honoured through PUT, never on POST.
+        seconds, and PUT /request/{id}/response delivers the reply to the waiting
+        caller. `listen` is only honoured through PUT, never on POST. Emails and DNS
+        lookups are announced as well, but nobody waits for a reply to those.
         """
         validate_positive_int(timeout_seconds, "timeout_seconds", min_val=MIN_TIMEOUT_SECONDS, max_val=MAX_TIMEOUT_SECONDS)
         validate_positive_int(listen_seconds, "listen_seconds", min_val=1, max_val=MAX_LISTEN_SECONDS)
-        list_path = f"/token/{webhook_token}/requests"
-        current = await self._client.get(f"/token/{webhook_token}")
-        previous_listen = int(current.get("listen") or 0)
-        seen = {req.get("uuid") for req in (await self._client.get(list_path, params={"per_page": 5, "sorting": "newest"})).get("data", [])}
+        settings = await self._client.get(f"/token/{webhook_token}")
+        previous_listen = int(settings.get("listen") or 0)
+        # Nobody waits any more for a reply to what was made before this.
+        oldest = int(((self._client.server_time or 0) - previous_listen) * 1_000_000)
+        params = SearchFilters(request_type="web", limit=5).to_params()
 
-        async def set_listen(value: int) -> None:
-            merged = {key: current.get(key) for key in TOKEN_SETTINGS_FOR_PUT if current.get(key) is not None}
+        async def newest(wait_out_limit: bool = True) -> list[dict[str, Any]]:
+            page = await self._client.get(f"/token/{webhook_token}/requests", params=params, wait_out_limit=wait_out_limit)
+            return page.get("data", [])
+
+        seen = {req.get("uuid") for req in await newest()}
+        waiter = SocketWaiter(webhook_token, self._client.api_key, factory=self._socket_factory)
+
+        async def set_listen(token: dict[str, Any], value: int) -> None:
+            merged = {key: token.get(key) for key in TOKEN_SETTINGS_FOR_PUT if token.get(key) is not None}
             await self._client.put(f"/token/{webhook_token}", json_data={**merged, "listen": value})
 
-        if previous_listen < listen_seconds:
-            await set_listen(listen_seconds)
-        waiter = SocketWaiter(webhook_token, self._client.api_key, factory=self._socket_factory)
-        connected = await waiter.start(timeout=min(SOCKET_CONNECT_TIMEOUT_SECONDS, timeout_seconds))
-        deadline = time.monotonic() + timeout_seconds
-        payload: dict[str, Any] = {
-            "status": status,
-            "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
-            "headers": headers or {},
-        }
-        try:
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return ToolResult(
-                        success=False,
-                        message=f"Timeout: no request arrived within {timeout_seconds} seconds",
-                        data={"timeout": True, "request": None, "listened_via": "socket" if connected else "poll"},
-                    )
-                request_id: str | None = None
-                if connected and waiter.connected:
-                    event = await waiter.next(timeout=remaining)
-                    if event is None:
-                        continue
-                    request_id = event.get("uuid") or (event.get("request") or {}).get("uuid")
-                    if not request_id or request_id in seen:
-                        continue
+        async def restore_listen() -> bool:
+            try:
+                # A PUT replaces all settings, and some may have changed during the wait.
+                token = await self._client.get(f"/token/{webhook_token}")
+            except WebhookApiError:
+                token = settings
+            try:
+                if int(token.get("listen") or 0) in (previous_listen, listen_seconds):  # else someone set it meanwhile
+                    await set_listen(token, previous_listen)
+                return True
+            except WebhookApiError:
+                return False
+
+        async def answer_next() -> ToolResult:
+            connected = await waiter.start(timeout=min(SOCKET_CONNECT_TIMEOUT_SECONDS, timeout_seconds))
+            deadline = time.monotonic() + timeout_seconds
+            unanswered: list[str] = []
+            details: dict[str, Any] = {
+                "responded_with": {"status": status, "headers": headers or {}, "content": content},
+                "listened_via": "socket" if connected else "poll",
+            }
+            while (remaining := deadline - time.monotonic()) > 0:
+                event = None
+                on_socket = waiter.connected
+                if on_socket:
+                    event = await waiter.next(timeout=min(POLL_INTERVAL_SECONDS, remaining))
                 else:
                     await asyncio.sleep(min(1.0, remaining))
-                    data = await self._client.get(list_path, params={"per_page": 5, "sorting": "newest"})
-                    for req in data.get("data", []):
-                        if req.get("uuid") not in seen:
-                            request_id = req.get("uuid")
-                            break
-                    if not request_id:
-                        continue
+                request_id = _event_uuid(event) if event else None
+                if not request_id:
+                    # With a socket too: what came in while it connected was announced to nobody.
+                    try:
+                        listed = await newest(wait_out_limit=not on_socket)
+                    except WebhookApiError:
+                        if on_socket:
+                            continue
+                        raise
+                    new = [req["uuid"] for req in listed if req.get("uuid") not in seen and (req.get("sorting") or oldest) >= oldest]
+                    request_id = new[-1] if new else None  # the list is newest first
+                if not request_id or request_id in seen:
+                    continue
                 seen.add(request_id)
-                answer = await self._client.put(f"/token/{webhook_token}/request/{request_id}/response", json_data=payload)
-                delivered = answer.get("status") == 3
+                answer = await self._client.put(
+                    f"/token/{webhook_token}/request/{request_id}/response",
+                    json_data={
+                        "status": status,
+                        "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+                        "headers": headers or {},
+                    },
+                )
+                delivered = _reply_delivered(answer)
+                details["set_response_status"] = answer.get("status")
+                if delivered is False:
+                    # An email, a DNS lookup, or a caller that has gone. The next request may still come.
+                    unanswered.append(request_id)
+                    continue
                 try:
                     req = await self._get_with_latest_retry(f"/token/{webhook_token}/request/{request_id}", retry=True)
                 except WebhookApiError:
                     req = {"uuid": request_id}
                 return ToolResult(
-                    success=delivered,
-                    message=(
-                        f"Answered the request with {status}"
-                        if delivered
-                        else "The request arrived but was no longer waiting when the response was set; use a longer listen_seconds"
-                    ),
-                    data={
-                        "request": self._format_request(req),
-                        "answered": delivered,
-                        "set_response_status": answer.get("status"),
-                        "responded_with": {"status": status, "headers": headers or {}, "content": content},
-                        "listened_via": "socket" if connected else "poll",
-                    },
+                    success=bool(delivered),
+                    message=f"Answered the request with {status}"
+                    if delivered
+                    else "webhook.site answered the reply with an unknown status; check what the caller received",
+                    data={"request": self._format_request(req), "answered": delivered, **details},
                 )
+
+            for request_id in reversed(unanswered[-20:]):
+                req = await self._announced_request(webhook_token, request_id)
+                if req and req.get("type") not in ("email", "dns"):
+                    message = "Timeout: a request arrived, but its caller was no longer waiting when the reply was set"
+                    if listen_seconds < MAX_LISTEN_SECONDS:
+                        message += f"; use a longer listen_seconds (max {MAX_LISTEN_SECONDS})"
+                    return ToolResult(
+                        success=False,
+                        message=message,
+                        data={"timeout": True, "request": self._format_request(req), "answered": False, **details},
+                    )
+            return ToolResult(
+                success=False,
+                message=f"Timeout: no request arrived within {timeout_seconds} seconds",
+                data={"timeout": True, "request": None, "listened_via": details["listened_via"]},
+            )
+
+        raised = left_on = previous_listen < listen_seconds
+        try:
+            if raised:
+                await set_listen(settings, listen_seconds)
+            result = await answer_next()
+        except WebhookApiError as exc:
+            result = ToolResult(success=False, message=f"API Error: {exc}", data={"error": str(exc)})
         finally:
-            await waiter.close()
-            if previous_listen < listen_seconds:
-                try:
-                    await set_listen(previous_listen)
-                except WebhookApiError:
-                    pass
+            # With `listen` left on, every later caller of this URL is kept waiting. The MCP SDK
+            # cancels a call through anyio, which would cancel these awaits as well.
+            with anyio.move_on_after(20, shield=True):
+                await waiter.close()
+                left_on = raised and not await restore_listen()
+        if left_on:
+            result.message += (
+                f". The URL still keeps every caller waiting for {listen_seconds} seconds:"
+                f" set that back with configure_webhook(listen={previous_listen})"
+            )
+        return result
 
     async def _load_follow_request(
         self,
@@ -884,11 +1086,12 @@ class RequestService:
         email.
         """
         if request_id:
-            return await self._client.get(f"/token/{webhook_token}/request/{request_id}")
+            return await self._get_with_latest_retry(f"/token/{webhook_token}/request/{request_id}", retry=True)
 
+        # Emails only: the newest events of any kind can all be web calls.
         data = await self._client.get(
             f"/token/{webhook_token}/requests",
-            params={"per_page": 20, "sorting": "newest"},
+            params=SearchFilters(request_type="email", limit=20).to_params(),
         )
         emails = [req for req in data.get("data", []) if req.get("type") == "email"]
         if not emails:
@@ -1052,6 +1255,19 @@ class RequestService:
                     json=payload,
                     headers=headers,
                 )
+                # A URL that took the request names it, whatever status from 200 on it is set to answer. An unknown
+                # URL does not, nor one whose rate_limit action blocked the request, and they answer with 400 or more.
+                # An answer given through Set Response does not name the request either (all seen live).
+                if "x-request-id" not in response.headers and response.status_code >= 400:
+                    error = api_error(method.upper(), f"/{webhook_token}", response)
+                    # The answers of a URL with a broken action, "Internal Error" and "Entity not found", do not tell.
+                    if _refused(error.response_body) and (response.status_code == 500 or "Entity not found" in str(error)):
+                        raise WebhookApiError(
+                            f"{error}. A custom action can cause this, such as one with wrong parameters or a provider_id that "
+                            "does not exist. manage_custom_actions(action='list') names those it recognises in "
+                            "unusable_actions; if there are none, disable the actions one by one"
+                        )
+                    raise error
                 results.append({
                     "index": i,
                     "success": True,
@@ -1059,20 +1275,24 @@ class RequestService:
                 })
                 success_count += 1
             except Exception as e:
-                results.append({
-                    "index": i,
-                    "success": False,
-                    "error": str(e)
-                })
+                entry = {"index": i, "success": False, "error": str(e)}
+                if _may_have_arrived(e):
+                    entry["error"] = (
+                        f"{entry['error'].rstrip('.')}. webhook.site may have stored the request all the same: "
+                        "look with get_webhook_requests before sending it again"
+                    )
+                    entry["may_have_arrived"] = True
+                results.append(entry)
                 fail_count += 1
             
             # Add delay between requests if specified
             if delay_ms > 0 and i < len(payloads) - 1:
                 await asyncio.sleep(delay_ms / 1000.0)
         
+        errors = [entry["error"] for entry in results if not entry["success"]]
         return ToolResult(
             success=fail_count == 0,
-            message=f"Sent {success_count}/{len(payloads)} requests successfully",
+            message=f"Sent {success_count}/{len(payloads)} requests successfully" + (f". {errors[0]}" if errors else ""),
             data={
                 "total": len(payloads),
                 "success_count": success_count,
@@ -1090,6 +1310,7 @@ class RequestService:
         date_from: str | None = None,
         date_to: str | None = None,
         sorting: str = "newest",
+        request_type: str | None = None,
     ) -> ToolResult:
         """Export requests with full bodies as JSON (paged) or as the API's CSV file.
 
@@ -1097,15 +1318,16 @@ class RequestService:
             webhook_token: The webhook UUID
             limit: Maximum number of requests to export (up to 10000)
             format: 'json' walks the requests list; 'csv' uses /requests/export (paid plans)
-            query, date_from, date_to: Same filters as search_requests
+            request_type, query, date_from, date_to: Same filters as search_requests
             sorting: 'newest' or 'oldest'
 
         Returns:
             ToolResult with exported data
         """
         filters: dict[str, Any] = {"sorting": sorting}
-        if query:
-            filters["query"] = query
+        combined = combine_query(request_type, query)
+        if combined:
+            filters["query"] = combined
         if date_from:
             filters["date_from"] = date_from
         if date_to:
@@ -1118,18 +1340,26 @@ class RequestService:
                 accept="text/csv",
             )
             csv_text = body.text
-            rows = max(csv_text.count("\n") - 1, 0) if csv_text.strip() else 0
-            return ToolResult(
-                success=True,
-                message=f"Exported {rows} requests as CSV" + (" (truncated)" if body.truncated else ""),
-                data={
-                    "webhook_token": webhook_token,
-                    "export_format": "csv",
-                    "request_count": rows,
-                    "truncated": body.truncated,
-                    "csv": csv_text,
-                },
-            )
+            rows = _csv_row_count(csv_text, body.truncated)
+            data = {
+                "webhook_token": webhook_token,
+                "export_format": "csv",
+                "request_count": rows,
+                "truncated": body.truncated,
+                "csv": csv_text,
+            }
+            message = f"Exported {rows} requests as CSV"
+            if rows >= min(limit, PAGE_SIZE_MAX):  # the limit may have left some out, and only the list tells
+                try:
+                    page = await self._client.get(f"/token/{webhook_token}/requests", params={**filters, "per_page": 1})
+                    data["total"] = page["total"]
+                    data["truncated"] = body.truncated or page["total"] > rows
+                except WebhookApiError as exc:
+                    data["truncated"] = body.truncated or None
+                    message += f". Whether there are more is not known: {exc}"
+            if ",Array," in csv_text:
+                data["custom_action_errors_note"] = "webhook.site writes Array whether an action failed or not; format=json has the ids"
+            return ToolResult(success=True, message=message + (" (truncated)" if data["truncated"] else ""), data=data)
 
         items, pagination = await self._client.paginate(
             f"/token/{webhook_token}/requests",
@@ -1153,6 +1383,9 @@ class RequestService:
                 "sender": req.get("sender"),
                 "checks": req.get("checks"),
                 "files": req.get("files"),
+                "note": req.get("note"),
+                "custom_action_output": req.get("custom_action_output"),
+                "custom_action_errors": req.get("custom_action_errors"),
                 "created_at": req.get("created_at"),
                 "user_agent": self._extract_header(req, "User-Agent"),
                 "content_type": self._extract_header(req, "Content-Type"),

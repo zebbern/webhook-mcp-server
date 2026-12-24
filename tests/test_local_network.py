@@ -1,8 +1,9 @@
 """Real sockets, no mocks: follow_email_link against a local web server and a local HTTP proxy.
 
 These run offline (loopback only) but exercise the actual network stack:
-PublicOnlyTransport with an allowlist reaching 127.0.0.1, and the proxied path
-with HTTP_PROXY pointing at a proxy that really forwards the request.
+PublicOnlyTransport with an allowlist reaching 127.0.0.1, the proxied path
+with HTTP_PROXY pointing at a proxy that really forwards the request, and what
+httpx says to a header it cannot send.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from collections.abc import Iterator
 import pytest
 
 from services.request_service import RequestService
+from services.status_service import StatusService
+from utils.http_client import WebhookHttpClient
 from utils.safe_url import HostAllowList
 from utils.validation import ValidationError
 
@@ -113,6 +116,28 @@ async def test_local_server_is_refused_without_the_allowlist(site: str, monkeypa
     service = RequestService(client=None)  # type: ignore[arg-type]
     with pytest.raises(ValidationError, match="FOLLOW_EMAIL_LINK_ALLOW_HOSTS"):
         await service._fetch_captured_link(f"{site}/verify?token=abc")
+    assert _Site.hits == []
+
+
+@pytest.mark.asyncio
+async def test_a_key_that_cannot_be_sent_is_named_and_not_shown(site: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx quotes a header it cannot send: the whole key was in the answer of every tool, and server_status blamed the network."""
+    for name in ("HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    async with WebhookHttpClient(base_url=site, api_key="made-up\nkey") as client:
+        calls = [
+            client.get("/token"),
+            client.get_raw("/token/x/requests/export"),
+            client.post("/token"),
+            client.put("/token/x", json_data={}),
+            client.delete("/token/x"),
+            StatusService(client).report(check_socket=False),
+        ]
+        for call in calls:
+            with pytest.raises(ValidationError, match="WEBHOOK_SITE_API_KEY cannot be sent") as info:
+                await call
+            assert "made-up" not in str(info.value) and info.value.__cause__ is None
     assert _Site.hits == []
 
 

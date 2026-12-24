@@ -180,10 +180,33 @@ def classify(status: int, body: Any, payload: dict[str, Any]) -> tuple[str, str]
         output = result.get("output") or {}
         lines = [line for lines in output.values() for line in (lines if isinstance(lines, list) else [lines])]
         text = " | ".join(str(line) for line in lines)[:300]
-        if body.get("success") is False or any("error" in str(line).lower() or "failed" in str(line).lower() for line in lines):
+        if "No query results for model [App\\Models\\Provider]" in text:
+            return "needs_provider", text
+        failed = any(word in str(line).lower() for line in lines for word in ("error", "failed", "could not"))
+        if body.get("success") is False or failed:
             return "runtime_error", text
         return "ok", text
     return "ok", ""
+
+
+async def attempt(
+    client: WebhookHttpClient, token: str, payload: dict[str, Any], request_id: str | None = None, tries: int = 3
+) -> tuple[int, Any]:
+    """Status and body of what test-action answers."""
+    try:
+        params = {"request_id": request_id} if request_id else None
+        response = await client.post(f"/token/{token}/test-action", json_data=payload, params=params)
+        return response.status_code, response.json()
+    except WebhookApiError as exc:
+        if exc.status_code is None:  # a lost connection says nothing about the type
+            if tries == 1:
+                raise
+            await asyncio.sleep(1)
+            return await attempt(client, token, payload, request_id, tries - 1)
+        try:
+            return exc.status_code, json.loads(exc.response_body or "")
+        except ValueError:
+            return exc.status_code, exc.response_body
 
 
 async def main() -> int:
@@ -211,27 +234,13 @@ async def main() -> int:
             listing = await client.get(f"/token/{token}/requests", params={"sorting": "newest"})
             request_id = listing["data"][0]["uuid"] if listing.get("data") else None
 
-            async def attempt(payload: dict[str, Any]) -> tuple[int, Any]:
-                try:
-                    response = await client.post(
-                        f"/token/{token}/test-action",
-                        json_data=payload,
-                        params={"request_id": request_id} if request_id else None,
-                    )
-                    return response.status_code, response.json()
-                except WebhookApiError as exc:
-                    try:
-                        return exc.status_code or 0, json.loads(exc.response_body or "")
-                    except ValueError:
-                        return exc.status_code or 0, exc.response_body
-
             names = list(types) + [n for n in EXTRA_NAMES if n not in types]
             for name in names:
                 entry = types.get(name, {"params": {}})
                 payload = build_payload(name, entry, ctx)
                 learned: list[str] = []
                 for _ in range(4):
-                    status, body = await attempt(payload)
+                    status, body = await attempt(client, token, payload, request_id)
                     verdict, message = classify(status, body, payload)
                     missing = MISSING.search(message) if verdict == "validation_error" else None
                     if not missing or missing.group(1) in payload["parameters"]:

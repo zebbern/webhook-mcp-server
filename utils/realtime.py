@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable
 
+import anyio
+
 WS_URL = "https://ws.webhook.site"
 CREATED_EVENT = "request.created"
 _DROPPED: dict[str, Any] = {"__dropped__": True}
@@ -45,6 +47,11 @@ class SocketWaiter:
         """False once the server closed the socket; callers then rely on polling."""
         return self._sio is not None and self._subscribed.is_set() and not self._dropped
 
+    @property
+    def unread(self) -> bool:
+        """Whether an event was announced that next() has not handed out."""
+        return self._queue.qsize() > int(self._dropped)  # the drop left a marker of its own
+
     def _on_disconnect(self, *args: Any) -> None:
         self._dropped = True
         self._queue.put_nowait(_DROPPED)  # wake a pending next() so callers can switch to polling
@@ -63,7 +70,10 @@ class SocketWaiter:
             self._queue.put_nowait(data)
 
     async def start(self, timeout: float) -> bool:
-        """Connect and subscribe. False (never an exception) when realtime is unavailable."""
+        """Connect and subscribe. False (never an exception) when realtime is unavailable.
+
+        Call it where a ``finally`` closes the waiter: a call can be cancelled while this connects.
+        """
         try:
             self._sio = self._factory()
             self._sio.on("connect", self._on_connect)
@@ -78,10 +88,11 @@ class SocketWaiter:
 
     async def next(self, timeout: float) -> dict[str, Any] | None:
         """Return the next event payload, or None when ``timeout`` passes or the socket drops."""
-        if self._dropped:
+        if self._dropped and not self.unread:
             return None
         try:
-            item = await asyncio.wait_for(self._queue.get(), timeout)
+            # With no time left wait_for gives up even on an event that is already here.
+            item = await asyncio.wait_for(self._queue.get(), timeout) if self._queue.empty() else self._queue.get_nowait()
         except asyncio.TimeoutError:
             return None
         return None if item is _DROPPED else item
@@ -90,7 +101,9 @@ class SocketWaiter:
         sio, self._sio = self._sio, None
         if sio is None:
             return
-        try:
-            await sio.disconnect()
-        except Exception:
-            pass
+        # The MCP SDK cancels a call through anyio, which would cancel this await as well.
+        with anyio.move_on_after(2, shield=True):
+            try:
+                await sio.disconnect()
+            except Exception:
+                pass

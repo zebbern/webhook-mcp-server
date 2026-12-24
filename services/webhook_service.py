@@ -83,7 +83,6 @@ def format_token(data: dict[str, Any]) -> dict[str, Any]:
         "created_at": data.get("created_at"),
         "updated_at": data.get("updated_at"),
         "latest_request_at": data.get("latest_request_at"),
-        "requests_count": data.get("requests"),
     }
 
 
@@ -245,37 +244,6 @@ class WebhookService:
             success=success,
             message="Webhook deleted successfully" if success else "Failed to delete webhook",
             data={"token": webhook_token, "status_code": status_code},
-        )
-
-    async def send_data(
-        self,
-        webhook_token: str,
-        data: dict[str, Any],
-        headers: dict[str, str] | None = None,
-    ) -> ToolResult:
-        """Send data to a webhook endpoint.
-
-        Args:
-            webhook_token: The webhook UUID
-            data: JSON data to send
-            headers: Optional custom headers
-
-        Returns:
-            ToolResult with send confirmation
-        """
-        # Capture URL: sent without the Api-Key header (webhook.site stores the
-        # request headers) and returned as-is, since the configured status is
-        # part of what the caller wants to see.
-        response = await self._client.post_raw(f"{WEBHOOK_SITE_API}/{webhook_token}", json=data, headers=headers)
-
-        return ToolResult(
-            success=True,
-            message="Data sent successfully to webhook",
-            data={
-                "status_code": response.status_code,
-                "url": f"{WEBHOOK_SITE_API}/{webhook_token}",
-                "data_sent": data,
-            },
         )
 
     async def get_email(self, webhook_token: str, validate: bool = False) -> ToolResult:

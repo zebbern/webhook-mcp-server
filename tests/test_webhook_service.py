@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from models.schemas import WebhookConfig
 from services.webhook_service import WebhookService
+from tests.live_client import live_client
 from utils.http_client import WebhookHttpClient
 
 
@@ -22,7 +23,7 @@ from utils.http_client import WebhookHttpClient
 @pytest.mark.asyncio
 async def test_create_webhook():
     """Test basic webhook creation."""
-    async with WebhookHttpClient() as client:
+    async with live_client() as client:
         service = WebhookService(client)
         result = await service.create()
         
@@ -37,7 +38,7 @@ async def test_create_webhook():
 @pytest.mark.asyncio
 async def test_create_webhook_with_config():
     """Test webhook creation with custom configuration."""
-    async with WebhookHttpClient() as client:
+    async with live_client() as client:
         service = WebhookService(client)
         
         config = WebhookConfig(
@@ -59,7 +60,7 @@ async def test_create_webhook_with_config():
 @pytest.mark.asyncio
 async def test_get_webhook_info():
     """Test retrieving webhook information."""
-    async with WebhookHttpClient() as client:
+    async with live_client() as client:
         service = WebhookService(client)
         
         # Create a webhook first
@@ -79,7 +80,7 @@ async def test_get_webhook_info():
 @pytest.mark.asyncio
 async def test_update_webhook():
     """Test updating webhook settings."""
-    async with WebhookHttpClient() as client:
+    async with live_client() as client:
         service = WebhookService(client)
         
         # Create a webhook first
@@ -97,28 +98,6 @@ async def test_update_webhook():
         assert result.data["default_status"] == 202
         assert result.data["default_content"] == "Updated!"
         await service.delete(token)
-
-
-@pytest.mark.live
-@pytest.mark.asyncio
-async def test_send_data():
-    """Test sending data to a webhook."""
-    async with WebhookHttpClient() as client:
-        service = WebhookService(client)
-        
-        # Create a webhook first
-        create_result = await service.create()
-        token = create_result.data["token"]
-        
-        # Send data
-        result = await service.send_data(
-            webhook_token=token,
-            data={"event": "test", "value": 42},
-        )
-        
-        assert result.success is True
-        assert result.data["status_code"] == 200
-        assert result.data["data_sent"]["event"] == "test"
 
 
 def test_build_webhook_urls():
@@ -152,7 +131,7 @@ async def test_get_email():
 @pytest.mark.asyncio
 async def test_delete_webhook():
     """Test webhook deletion."""
-    async with WebhookHttpClient() as client:
+    async with live_client() as client:
         service = WebhookService(client)
         
         # Create a webhook first

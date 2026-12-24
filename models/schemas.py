@@ -54,10 +54,25 @@ class WebhookConfig:
         return payload
 
 
-def with_since(query: str | None, since: int) -> str:
-    """Append a `sorting` cursor to a search query (verified live: sorting:>N returns only newer requests)."""
-    cursor = f"sorting:>{since}"
-    return f"({query}) AND {cursor}" if query else cursor
+def combine_query(request_type: str | None, query: str | None) -> str | None:
+    """One search query for an event type plus the caller's own query.
+
+    webhook.site joins bare terms with OR ("type:web alpha" returned every web
+    request, seen live), so the two parts need an explicit AND. A blank query is no
+    query: the API answers "type:web AND ( )" with a 400.
+    """
+    query = (query or "").strip()
+    if request_type and query:
+        return f"type:{request_type} AND ({query})"
+    return f"type:{request_type}" if request_type else query or None
+
+
+def with_bounds(query: str | None, since: int | None, until: int | None = None) -> str | None:
+    """Limit a search query to a `sorting` range (verified live: after `since`, up to and including `until`)."""
+    bounds = [f"sorting:{sign}{value}" for sign, value in ((">", since), ("<=", until)) if value is not None]
+    if not bounds:
+        return query
+    return " AND ".join([f"({query})", *bounds] if query else bounds)
 
 
 @dataclass
@@ -69,15 +84,19 @@ class SearchFilters:
         query: Additional search query string (e.g., 'method:POST', 'content:hello')
         date_from: Start date filter (format: yyyy-MM-dd HH:mm:ss)
         date_to: End date filter (format: yyyy-MM-dd HH:mm:ss)
-        sorting: Sort order ('newest' or 'oldest')
+        sorting: Sort order ('newest' or 'oldest'); ignored with `since`
         limit: Maximum results to return per page (max 100)
         page: Page number (1-based)
-        since: Return only requests newer than this `sorting` cursor (microsecond timestamp)
+        since: Return only requests newer than this `sorting` cursor (microsecond timestamp),
+            oldest first: the newest one on the page is the next cursor, so any other order
+            would skip the matches that did not fit on the page
+        until: Return only requests up to and including this `sorting`
     """
 
     request_type: str | None = None
     query: str | None = None
     since: int | None = None
+    until: int | None = None
     date_from: str | None = None
     date_to: str | None = None
     sorting: str = "newest"
@@ -86,17 +105,12 @@ class SearchFilters:
 
     def to_params(self) -> dict[str, Any]:
         """Convert to query parameters."""
-        params: dict[str, Any] = {"per_page": self.limit, "sorting": self.sorting, "page": self.page}
+        sorting = self.sorting if self.since is None else "oldest"
+        params: dict[str, Any] = {"per_page": self.limit, "sorting": sorting, "page": self.page}
 
-        query_parts = []
-        if self.request_type:
-            query_parts.append(f"type:{self.request_type}")
-        if self.query:
-            query_parts.append(self.query)
-        if query_parts:
-            params["query"] = " ".join(query_parts)
-        if self.since is not None:
-            params["query"] = with_since(params.get("query"), self.since)
+        query = with_bounds(combine_query(self.request_type, self.query), self.since, self.until)
+        if query:
+            params["query"] = query
 
         if self.date_from:
             params["date_from"] = self.date_from
@@ -113,11 +127,13 @@ class DeleteFilters:
         date_from: Delete from date (format: yyyy-MM-dd HH:mm:ss or 'now-7d')
         date_to: Delete until date (format: yyyy-MM-dd HH:mm:ss or 'now-7d')
         query: Delete only matching requests
+        request_type: Delete only this type ('web', 'email', 'dns')
     """
 
     date_from: str | None = None
     date_to: str | None = None
     query: str | None = None
+    request_type: str | None = None
 
     def to_params(self) -> dict[str, str]:
         """Convert to query parameters."""
@@ -126,8 +142,9 @@ class DeleteFilters:
             params["date_from"] = self.date_from
         if self.date_to:
             params["date_to"] = self.date_to
-        if self.query:
-            params["query"] = self.query
+        query = combine_query(self.request_type, self.query)
+        if query:
+            params["query"] = query
         return params
 
 

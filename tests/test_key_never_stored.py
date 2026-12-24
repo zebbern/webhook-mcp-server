@@ -13,7 +13,6 @@ import pytest
 import respx
 
 from services.request_service import RequestService
-from services.webhook_service import WebhookService
 from utils import recorder
 from utils.http_client import WEBHOOK_SITE_API, WebhookHttpClient
 
@@ -24,18 +23,63 @@ KEY = "11111111-2222-4333-8444-555555555555"
 @pytest.mark.asyncio
 @respx.mock
 async def test_capture_url_requests_carry_no_api_key_but_api_calls_do() -> None:
-    capture = respx.route(url=f"{WEBHOOK_SITE_API}/{TOKEN}").mock(return_value=httpx.Response(404, text="configured 404"))
+    capture = respx.route(url=f"{WEBHOOK_SITE_API}/{TOKEN}").mock(return_value=httpx.Response(404, text="configured 404", headers={"X-Request-Id": "r1"}))
     api = respx.get(f"{WEBHOOK_SITE_API}/token/{TOKEN}").mock(return_value=httpx.Response(200, json={"uuid": TOKEN}))
     async with WebhookHttpClient(api_key=KEY) as client:
-        sent = await WebhookService(client).send_data(TOKEN, {"a": 1}, headers={"X-Test": "1"})
-        multi = await RequestService(client).send_multiple(TOKEN, [{"b": 2}], method="PUT")
+        sent = await RequestService(client).send_multiple(TOKEN, [{"a": 1}, {"b": 2}], method="PUT", headers={"X-Test": "1"})
         await client.get(f"/token/{TOKEN}")
     for call in capture.calls:
         assert "api-key" not in {k.lower() for k in call.request.headers}
     assert capture.calls[0].request.headers["X-Test"] == "1"
     assert api.calls[0].request.headers["Api-Key"] == KEY
-    assert sent.success is True and sent.data["status_code"] == 404
-    assert multi.success is True
+    assert sent.success is True and sent.data["results"][1]["status_code"] == 404
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_key_does_not_follow_a_redirect_to_another_host() -> None:
+    # Seen live: an attachment download answers 302 to webhook.site's S3 bucket.
+    path = f"/token/{TOKEN}/request/r1/download/f1"
+    api = respx.get(f"{WEBHOOK_SITE_API}{path}").mock(
+        return_value=httpx.Response(302, headers={"location": "https://webhook-email.s3.eu-west-1.amazonaws.com/f1"})
+    )
+    storage = respx.get("https://webhook-email.s3.eu-west-1.amazonaws.com/f1").mock(return_value=httpx.Response(200, content=b"x"))
+    async with WebhookHttpClient(api_key=KEY) as client:
+        body = await client.get_raw(path, follow_redirects=True)
+    assert body.content == b"x"
+    assert api.calls[0].request.headers["Api-Key"] == KEY
+    assert "api-key" not in storage.calls[0].request.headers and KEY not in str(storage.calls[0].request.headers.raw)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_the_key_stays_on_redirects_within_the_api_but_not_over_plain_http() -> None:
+    respx.get(f"{WEBHOOK_SITE_API}/a").mock(return_value=httpx.Response(302, headers={"location": "/b"}))
+    same = respx.get(f"{WEBHOOK_SITE_API}/b").mock(return_value=httpx.Response(302, headers={"location": "http://webhook.site/c"}))
+    plain = respx.get("http://webhook.site/c").mock(return_value=httpx.Response(200, content=b"x"))
+    async with WebhookHttpClient(api_key=KEY) as client:
+        await client.get_raw("/a", follow_redirects=True)
+    assert same.calls[0].request.headers["Api-Key"] == KEY
+    assert "api-key" not in plain.calls[0].request.headers
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_blanks_and_line_breaks_around_the_key_do_not_count() -> None:
+    listing = respx.get(f"{WEBHOOK_SITE_API}/token").mock(return_value=httpx.Response(200, json={"data": []}))
+    for given, sent in ((f" {KEY}\r\n", KEY), ("not\u2013ascii", "not\u2013ascii"), (" \n", None), ("", None), (None, None)):
+        async with WebhookHttpClient(api_key=given) as client:
+            await client.get("/token")
+        assert client.api_key == sent and listing.calls.last.request.headers.get("Api-Key") == sent
+
+
+def test_one_time_links_stay_out_of_the_log() -> None:
+    import logging
+
+    import server  # noqa: F401  (configures logging the way the running server does)
+
+    # Not isEnabledFor: that also passes when nothing but the root level hides the lines.
+    assert logging.getLogger("httpx").level >= logging.WARNING
 
 
 def test_recorder_redacts_the_active_key(monkeypatch: pytest.MonkeyPatch) -> None:

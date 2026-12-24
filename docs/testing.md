@@ -2,6 +2,8 @@
 
 The rule behind every layer: a test is only valid if its expectation was checked against real webhook.site behaviour. Mocks whose shapes someone imagined do not count. That gives four layers, from cheapest to most real.
 
+Live tests are ordinary use of webhook.site, not an attack on it. Never make it answer with a server error (500, 502) on purpose and never sweep it with malformed input: the people who run it have to look into such errors. What wrong parameters do is written down in [webhook-site-notes.md](webhook-site-notes.md) and covered by offline tests.
+
 ## 1. Offline suite (CI on every push)
 
 ```bash
@@ -9,7 +11,7 @@ pip install -e ".[dev]"
 pytest -m "not live and not live_auth"
 ```
 
-Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds the recorded HTTP exchanges from a real run through the current code and expects the recorded tool results. A mismatch means a regression or a platform change, never a guess.
+Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds the recorded HTTP exchanges from a real run through the current code and expects the same requests to be sent and the same tool results to come out. A mismatch means a regression or a platform change, never a guess. After a deliberate change to a request, record again. Nothing here reaches webhook.site: respx answers for it, and `tests/conftest.py` fails a test that would open a socket to it.
 
 `tests/test_docs_current.py` fails when `docs/TOOLS.md` or the README tool tables are stale (`python scripts/gen_tool_docs.py` regenerates both) or when the badge count is wrong.
 
@@ -19,7 +21,7 @@ Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds th
 WEBHOOK_SITE_API_KEY=... python scripts/live_tool_check.py --record tests/recordings/live
 ```
 
-Drives `server.py` over stdio like a real client, calls every tool (186 checks), verifies effects (the alias answers, the email arrived, the held request got the mocked response), deletes everything it created, and refreshes the recordings. Run it after any change to a service or tool, then run the offline suite so the replay matches. `.github/workflows/live-check.yml` runs it nightly.
+Drives `server.py` over stdio like a real client, calls every tool, verifies effects (the alias answers, the email arrived, the held request got the mocked response), deletes everything it created, and refreshes the recordings. Run it after any change to a service or tool, then run the offline suite so the replay matches. `.github/workflows/live-check.yml` runs it nightly together with the `live_auth` tier, tries again once after a failure, and opens an issue when that fails too.
 
 Recordings (`tests/recordings/`):
 
@@ -29,14 +31,23 @@ Recordings (`tests/recordings/`):
 | `live/tools.json` | the same run (every tool call with arguments and result) | replay tests |
 | `action_types_live.json` | `scripts/verify_action_types.py` | `utils/action_types.json` (`verified` blocks) |
 
-Personal data is replaced at record time (`utils/recorder.py`) with same-length stand-ins so truncated previews replay identically: mailboxes become `userxxx@example.com`-style addresses, public IPs `203.0.113.10`, user names `Recorded User`, and the active API key `00000000-0000-4000-8000-0000000000ee`. Every token in a recording was deleted at the end of its run.
+Recordings are public, so `utils/recorder.py` replaces personal data before it is written:
+
+- Mailboxes become `userxxx@example.com`-style addresses and public IPs `203.0.113.10` or `2001:db8:1111`, at their original length so truncated previews replay identically.
+- Where the recording was made becomes `City`, `Region`, `Country`, `ZZ` and `Example Network` (64496), also inside CSV exports and in the variables that custom actions make (`req.0.city`).
+- The account's users become user `1001` named `Recorded User`, its team `2002`, and their dates the first of January 2026.
+- The active API key becomes `00000000-0000-4000-8000-0000000000ee`.
+
+Whatever was on the account before the run is left out, and every token in the recordings was deleted when it ended.
 
 ## 3. Live pytest tiers
 
 ```bash
-pytest -m live         # anonymous URLs, no key
+pytest -m live -rs     # basics; uses WEBHOOK_SITE_API_KEY when set, else anonymous URLs
 pytest -m live_auth    # needs WEBHOOK_SITE_API_KEY: real sign-up flow, socket wait, account listing
 ```
+
+Without a key webhook.site lets an unverified IP address create one URL a day, so `pytest -m live` skips most tests then; `-rs` prints why.
 
 The `live_auth` job in `.github/workflows/test.yml` runs on pushes when the `WEBHOOK_SITE_API_KEY` secret exists.
 
@@ -45,7 +56,7 @@ The `live_auth` job in `.github/workflows/test.yml` runs on pushes when the `WEB
 | Script | What it does |
 | --- | --- |
 | `scripts/gen_action_types.py <docs>/api/action-types.md` | regenerates `utils/action_types.json` from the docs; `LIVE_ADDITIONS` holds what the docs miss |
-| `scripts/verify_action_types.py` | runs every action type through `test-action`; writes the `verified` blocks (never hand-edit them) |
+| `scripts/verify_action_types.py` | runs every action type through `test-action`; writes the `verified` blocks (never hand-edit them). `rabbitmq_get` answers with a 500, so run it only when the reference has to change |
 | `scripts/gen_webhookscript.py <docs>/webhookscript` | regenerates `utils/webhookscript.json` |
 | `scripts/verify_webhookscript.py` | calls every WebhookScript function name on the live engine |
 

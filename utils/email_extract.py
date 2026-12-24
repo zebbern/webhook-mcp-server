@@ -16,15 +16,18 @@ URL_PATTERN = re.compile(
     r"""https?://(?:\[[0-9a-f:.%]+\][^\s<>"'\)\]]*|[^\s<>"'\)\]\[]+)""",
     re.IGNORECASE,
 )
-TITLE_PATTERN = re.compile(r"<title[^>]*>([^<]{0,500})</title>", re.IGNORECASE)
+# Tag patterns exclude "<" as well as ">": an unclosed tag then ends at the next one
+# instead of being scanned to the end of the text for every "<" in it.
+TITLE_PATTERN = re.compile(r"<title\b[^<>]*>([^<]{0,500})</title>", re.IGNORECASE)
 _URL_END = re.compile(r"""[\s<>"'​‌‍﻿]""")
 # Only entities terminated by ';' are decoded, so a raw '&region=eu' or
 # '&copy=1' in a plain-text URL is left alone.
 _ENTITY = re.compile(r"&(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,31});", re.IGNORECASE)
-_ANCHOR = re.compile(
-    r"""<a\b[^>]{0,500}?href\s*=\s*["']?([^"'\s>]+)["']?[^>]{0,500}>((?:[^<]|<(?!/a\b)){0,400}?)</a\s*>""",
-    re.IGNORECASE | re.DOTALL,
-)
+# int() refuses thousands of digits (and took seconds on them before Python 3.11).
+_HUGE_CHARREF = re.compile(r"&#\d{8,};?")
+_ANCHOR_TAG = re.compile(r"<a\b([^<>]*)>|</a\s*>", re.IGNORECASE)
+_HREF = re.compile(r"""(?<![\w-])href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
+_LABEL_MAX_CHARS = 400
 
 # Link ranking: a URL is an auth link when it scores above zero and is not excluded.
 AUTH_KEYWORDS = ("magic", "auth", "token", "verify", "confirm", "reset", "login")
@@ -77,8 +80,9 @@ _FALLBACK_SKIP = re.compile(
     r"zip|postal|phone|tel|fax|po box)\b(?:\s+(?:number|no\.?|num|id|#))?\s*(?:is|:|#)?)\s*$",
     re.IGNORECASE,
 )
-_BLOCK_OPEN = re.compile(r"<(style|script)\b[^>]*>", re.IGNORECASE)
-_TAG = re.compile(r"<[^>]{0,2000}>")
+_BLOCK_OPEN = re.compile(r"<(style|script)\b[^<>]*>", re.IGNORECASE)
+# The first form is a comment opener right before a tag, as in "<!--<![endif]-->".
+_TAG = re.compile(r"<!--[^<>]{0,2000}(?=<)|<[^<>]{0,2000}>")
 _WHITESPACE = re.compile(r"\s+")
 
 
@@ -128,14 +132,20 @@ def extract_urls(text: str) -> list[str]:
 
 def anchor_labels(text: str) -> dict[str, str]:
     """Map each http(s) href in ``text`` to the visible text of its anchor."""
+    text = text or ""
     labels: dict[str, str] = {}
-    for href, inner in _ANCHOR.findall(text or ""):
-        if not href.lower().startswith(("http://", "https://")):
-            continue
-        link = _clean_link(unescape_entities(href))
-        label = _WHITESPACE.sub(" ", unescape_entities(_TAG.sub(" ", inner))).strip()
-        if link and label and link not in labels:
-            labels[link] = label
+    link, start = "", 0
+    for tag in _ANCHOR_TAG.finditer(text):
+        # An opening tag ends the anchor before it too, as in a browser.
+        if link and link not in labels and tag.start() - start <= _LABEL_MAX_CHARS:
+            label = _WHITESPACE.sub(" ", unescape_entities(_TAG.sub(" ", text[start : tag.start()]))).strip()
+            if label:
+                labels[link] = label
+        link = ""
+        href = _HREF.search(tag.group(1) or "")
+        url = next((value for value in href.groups() if value), "").strip() if href else ""
+        if url.lower().startswith(("http://", "https://")):
+            link, start = _clean_link(unescape_entities(url)), tag.end()
     return labels
 
 
@@ -212,7 +222,7 @@ def _strip_blocks(text: str) -> str:
 def _plain_text(text: str) -> str:
     """Drop markup, entities and URLs so only human-readable text remains."""
     without_tags = _TAG.sub(" ", _strip_blocks(text or ""))
-    without_urls = URL_PATTERN.sub(" ", html.unescape(without_tags))
+    without_urls = URL_PATTERN.sub(" ", html.unescape(_HUGE_CHARREF.sub(" ", without_tags)))
     return _WHITESPACE.sub(" ", without_urls)
 
 
@@ -229,12 +239,11 @@ def extract_verification_codes(text: str) -> list[str]:
     colour codes, order / reference numbers and digits glued to other characters.
     """
     plain = _plain_text(text)
-    codes: list[str] = []
+    # A dict, not a list: a mail full of numbers would otherwise take quadratic time.
+    codes: dict[str, None] = {}
 
     def add(raw: str) -> None:
-        code = _digits(raw)
-        if code not in codes:
-            codes.append(code)
+        codes.setdefault(_digits(raw))
 
     for match in _KEYWORD_CODE.finditer(plain):
         if _NOUN_SKIP.search(plain[max(0, match.start() - 16) : match.start()]):
@@ -243,13 +252,13 @@ def extract_verification_codes(text: str) -> list[str]:
     for match in _CODE_THEN_KEYWORD.finditer(plain):
         add(match.group(1))
     if codes:
-        return codes
+        return list(codes)
 
     for match in _SIX_DIGIT.finditer(plain):
         if _FALLBACK_SKIP.search(plain[max(0, match.start() - 32) : match.start()]):
             continue
         add(match.group(1))
-    return codes
+    return list(codes)
 
 
 def extract_html_title(html_text: str) -> str | None:

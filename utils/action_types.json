@@ -1,6 +1,6 @@
 {
   "source": "https://docs.webhook.site/api/action-types.html",
-  "verified_at": "2026-09-03",
+  "verified_at": "2026-12-23",
   "types": {
     "auth_basic": {
       "params": {
@@ -17,7 +17,7 @@
       "verified": {
         "status": "ok",
         "message": "Basic Auth: Authorization Denied",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "password": "pass"
@@ -42,7 +42,7 @@
       "verified": {
         "status": "ok",
         "message": "Extracted 2 variables.",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "source": "$request.content$"
@@ -68,7 +68,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "aws_s3_create_bucket": {
@@ -101,7 +101,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "aws_s3_delete_object": {
@@ -128,7 +128,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "aws_s3_get_object": {
@@ -160,7 +160,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "aws_s3_put_object": {
@@ -201,7 +201,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "condition": {
@@ -225,17 +225,7 @@
             "gt",
             "gte",
             "lt",
-            "lte",
-            "ex",
-            "false",
-            "true",
-            "num",
-            "int",
-            "float",
-            "json",
-            "email",
-            "domain",
-            "url"
+            "lte"
           ]
         },
         "value": {
@@ -255,11 +245,11 @@
         }
       },
       "description": "Compare `input` with `value` using `operator`; `action` stop/continue/noop decides what happens when it passes.",
-      "note": "Single condition; only these 20 operators (regex, nex, null, nnull answer 'Unknown operator' here). Prefer `conditions`, which supports them all. eq is equal to, neq is not equal to, sw starts with, ew ends with, ct contains, nct does not contain, gt/gte/lt/lte compare numbers, ex variable exists, nex variable missing, true/false, null/nnull, num/int/float, json, email, domain, url, regex matches a /delimited/ PCRE pattern (value ignored for ex..url)",
+      "note": "Single condition; any other operator breaks it with 'Unknown operator'. Prefer `conditions`, which knows 14 more. eq is equal to, neq is not equal to, sw starts with, ew ends with, ct contains, nct does not contain, gt/gte/lt/lte compare numbers",
       "verified": {
         "status": "ok",
         "message": "Condition \"POST\" is equal to \"POST\" evaluated to YES: Execution continued.",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "input": "$request.method$",
@@ -281,6 +271,9 @@
             "one",
             "all",
             "none"
+          ],
+          "notes": [
+            "one: at least one matches"
           ]
         },
         "action": {
@@ -330,19 +323,20 @@
           ]
         },
         "conditions.*.value": {
-          "required": false,
+          "required": true,
           "type": "string",
           "notes": [
-            "regex values need delimiters: /^[a-z]+$/"
+            "regex values need delimiters: /^[a-z]+$/",
+            "\"\" for an operator that does not use it"
           ]
         }
       },
       "description": "Several conditions with mode one/all/none; `action` stop/continue/noop when they pass.",
-      "note": "action noop keeps the result for other actions' `condition` link; stop halts when matched; continue halts when NOT matched. eq is equal to, neq is not equal to, sw starts with, ew ends with, ct contains, nct does not contain, gt/gte/lt/lte compare numbers, ex variable exists, nex variable missing, true/false, null/nnull, num/int/float, json, email, domain, url, regex matches a /delimited/ PCRE pattern (value ignored for ex..url)",
+      "note": "action noop keeps the result for other actions' `condition` link; stop halts when matched; continue halts when NOT matched. eq is equal to, neq is not equal to, sw starts with, ew ends with, ct contains, nct does not contain, gt/gte/lt/lte compare numbers, ex variable exists, nex variable missing, num/int/float, json, email, domain, url, regex matches a /delimited/ PCRE pattern. true/false test the value of a $variable$: 0, empty and JSON false are false, plain text and unknown variables are true. null/nnull test for JSON null; nnull wants the variable name without $. Only the comparisons and regex use `value`.",
       "verified": {
         "status": "ok",
         "message": "1 of 1 conditions matched. Result: YES. Action: None",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "conditions": [
@@ -431,7 +425,7 @@
       "verified": {
         "status": "runtime_error",
         "message": "Database error: Undefined array key \"db_id\"",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "type": "whdb",
@@ -475,7 +469,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "dont_save": {
@@ -485,7 +479,7 @@
       "verified": {
         "status": "ok",
         "message": "Marked request as Don't Save.",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {}
     },
@@ -505,7 +499,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "dropbox_delete": {
@@ -524,7 +518,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "dropbox_download_file": {
@@ -545,9 +539,9 @@
       "description": "Dropbox download file",
       "note": "Needs a provider connected in the webhook.site Control Panel (provider_id).",
       "verified": {
-        "status": "ok",
+        "status": "needs_provider",
         "message": "Dropbox: Could not get file \"/probe\": No query results for model [App\\Models\\Provider] 1",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "provider_id": "1",
@@ -590,9 +584,9 @@
       "description": "Dropbox get link",
       "note": "Needs a provider connected in the webhook.site Control Panel (provider_id).",
       "verified": {
-        "status": "ok",
+        "status": "needs_provider",
         "message": "Dropbox: Could not create link for \"/probe\": No query results for model [App\\Models\\Provider] 1",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "provider_id": "1",
@@ -628,7 +622,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "extract_jsonpath": {
@@ -658,7 +652,7 @@
       "verified": {
         "status": "ok",
         "message": "Matched JSONPath \"$\"; $probe_var$ set to \"{\"a\":1}\"",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "jsonpath": "$",
@@ -693,7 +687,7 @@
       "verified": {
         "status": "ok",
         "message": "No result for regex \"(.*)\"",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "regex": "(.*)",
@@ -723,7 +717,7 @@
       "verified": {
         "status": "ok",
         "message": "No result for XPath \"/\" (Invalid XML document: Start tag expected, '<' not found)",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "xpath": "/",
@@ -771,7 +765,7 @@
       "verified": {
         "status": "runtime_error",
         "message": "FTP error: Unable to connect to host example.invalid at port 21. ",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "host": "example.invalid",
@@ -821,7 +815,7 @@
       "verified": {
         "status": "runtime_error",
         "message": "FTP error: Unable to connect to host example.invalid at port 21. ",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "host": "example.invalid",
@@ -859,7 +853,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "google_sheets_get_values": {
@@ -886,7 +880,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "google_sheets_update_row": {
@@ -917,7 +911,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "http": {
@@ -959,7 +953,7 @@
         },
         "auth": {
           "required": false,
-          "type": "array",
+          "type": "object",
           "nullable": true
         },
         "auth.mode": {
@@ -987,7 +981,8 @@
         },
         "multipart.*.name": {
           "required": false,
-          "type": "string"
+          "type": "string",
+          "required_if": "mode,multipart"
         },
         "multipart.*.filename": {
           "required": false,
@@ -995,7 +990,11 @@
         },
         "multipart.*.content": {
           "required": false,
-          "type": "string"
+          "type": "string",
+          "required_if": "mode,multipart",
+          "notes": [
+            "The action fails on an empty one"
+          ]
         },
         "urlencoded": {
           "required": false,
@@ -1014,7 +1013,10 @@
         "headers": {
           "required": false,
           "type": "string",
-          "nullable": true
+          "nullable": true,
+          "notes": [
+            "One 'Name: value' per line"
+          ]
         },
         "skip_ssl_verification": {
           "required": false,
@@ -1033,7 +1035,7 @@
         },
         "retry": {
           "required": false,
-          "type": "array"
+          "type": "object"
         },
         "retry.enabled": {
           "required": false,
@@ -1045,14 +1047,20 @@
           "type": "number",
           "nullable": true,
           "min": 1,
-          "max": 10
+          "max": 10,
+          "notes": [
+            "A $variable$ is not replaced here"
+          ]
         },
         "retry.delay": {
           "required": false,
           "type": "number",
           "nullable": true,
           "min": 0,
-          "max": 10
+          "max": 10,
+          "notes": [
+            "A $variable$ is not replaced here"
+          ]
         },
         "retry.require_status": {
           "required": false,
@@ -1064,7 +1072,7 @@
       "verified": {
         "status": "ok",
         "message": "Successfully sent request to https://example.com/; status: 405; time: 0.04s",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "url": "https://example.com/"
@@ -1086,7 +1094,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "image_resize": {
@@ -1118,7 +1126,7 @@
       "verified": {
         "status": "ok",
         "message": "Width or height needs to be defined",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "source": "$request.content$",
@@ -1136,7 +1144,7 @@
       "verified": {
         "status": "ok",
         "message": "ok",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "script": "console.log('ok')"
@@ -1162,7 +1170,7 @@
       "verified": {
         "status": "ok",
         "message": "probe",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "text": "probe"
@@ -1190,7 +1198,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "microsoft_drive_upload": {
@@ -1221,7 +1229,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "microsoft_excel_add_rows": {
@@ -1252,7 +1260,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "microsoft_excel_get_values": {
@@ -1283,7 +1291,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "mock": {
@@ -1307,7 +1315,7 @@
       "verified": {
         "status": "runtime_error",
         "message": "Action error: OpenAPI spec contains no such operation [/,post]",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "source": "{\"openapi\": \"3.0.0\", \"info\": {\"title\": \"probe\", \"version\": \"1\"}, \"paths\": {\"/\": {\"get\": {\"responses\": {\"200\": {\"description\": \"ok\", \"content\": {\"application/json\": {\"schema\": {\"type\": \"object\", \"properties\": {\"ok\": {\"type\": \"boolean\"}}}}}}}}}}}"
@@ -1321,11 +1329,17 @@
         },
         "status": {
           "required": false,
-          "type": "string"
+          "type": "string",
+          "notes": [
+            "Without a number in front it is the default status"
+          ]
         },
         "headers": {
           "required": false,
-          "type": "string"
+          "type": "string",
+          "notes": [
+            "One 'Name: value' per line"
+          ]
         },
         "stop": {
           "required": false,
@@ -1337,7 +1351,7 @@
       "verified": {
         "status": "ok",
         "message": "Response modified (default status):\nprobe",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "content": "probe"
@@ -1366,7 +1380,7 @@
       "verified": {
         "status": "ok",
         "message": "Successfully sent message",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "topic": "mcp-probe",
@@ -1412,7 +1426,7 @@
       "verified": {
         "status": "ok",
         "message": "PDF file content stored in variable $pdf$",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {}
     },
@@ -1443,7 +1457,7 @@
       "verified": {
         "status": "runtime_error",
         "message": "Action error: Could not resolve host: api.pushed.co",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "app_key": "k",
@@ -1491,9 +1505,10 @@
       "description": "Rabbitmq get",
       "verified": {
         "status": "server_error",
-        "message": "{\"success\": false, \"error\": {\"message\": \"Internal Error. Contact Webhook.site Support.\", \"id\": \"a12ac0fd2a244df19f5a10838d8c2f9c\", \"code\": 2}}",
-        "checked_at": "2026-09-03"
-      }
+        "message": "{\"success\": false, \"error\": {\"message\": \"Internal Error. Contact Webhook.site Support.\", \"id\": \"64d608d8939b4c7bb979f923d31393fe\", \"code\": 2}}",
+        "checked_at": "2026-12-23"
+      },
+      "note": "While its host cannot be reached, the URL answers every request with a 500 and stores none (live)."
     },
     "rabbitmq_publish": {
       "params": {
@@ -1534,7 +1549,7 @@
       "verified": {
         "status": "runtime_error",
         "message": "RabbitMQ Error: stream_socket_client(): Unable to connect to tcp://example.invalid:5672 (php_network_getaddresses: getaddrinfo for example.invalid failed: Name or service not known)",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "host": "example.invalid",
@@ -1548,7 +1563,11 @@
       "params": {
         "period": {
           "required": true,
-          "type": "int"
+          "type": "int",
+          "notes": [
+            "In seconds",
+            "A $variable$ is not replaced here"
+          ]
         },
         "count": {
           "required": true,
@@ -1564,7 +1583,7 @@
       "verified": {
         "status": "ok",
         "message": "",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "period": 60,
@@ -1582,7 +1601,7 @@
       "verified": {
         "status": "ok",
         "message": "ok",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "script": "echo('ok')"
@@ -1618,11 +1637,11 @@
       "description": "Send an email from webhook.site (also fires on incoming emails: guard with a condition on $request.type$).",
       "verified": {
         "status": "ok",
-        "message": "Email sent to 8e14b418-fecf-4d0f-ba4e-c7904001d459@emailhook.site with subject \"probe\"",
-        "checked_at": "2026-09-03"
+        "message": "Email sent to 4ff43d35-68a4-4992-a71c-28d39d36a994@emailhook.site with subject \"probe\"",
+        "checked_at": "2026-12-23"
       },
       "example": {
-        "recipient": "8e14b418-fecf-4d0f-ba4e-c7904001d459@emailhook.site",
+        "recipient": "4ff43d35-68a4-4992-a71c-28d39d36a994@emailhook.site",
         "subject": "probe"
       }
     },
@@ -1684,9 +1703,16 @@
       },
       "description": "Send an email through your own SMTP server.",
       "verified": {
-        "status": "server_error",
-        "message": "{\"success\": false, \"error\": {\"message\": \"Internal Error. Contact Webhook.site Support.\", \"id\": \"54ef0f6fdf8e485ab796642670850d53\"}}",
-        "checked_at": "2026-09-03"
+        "status": "runtime_error",
+        "message": "Could not send email: Message body empty",
+        "checked_at": "2026-12-23"
+      },
+      "example": {
+        "recipient": "4ff43d35-68a4-4992-a71c-28d39d36a994@emailhook.site",
+        "subject": "probe",
+        "username": "user",
+        "password": "pass",
+        "host": "example.invalid"
       }
     },
     "send_request": {
@@ -1738,7 +1764,7 @@
       "verified": {
         "status": "ok",
         "message": "Successfully sent request to https://example.com/; status: 405",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "url": "https://example.com/"
@@ -1768,20 +1794,23 @@
           ],
           "notes": [
             "math evaluates `value` (+ - * / % ^, round(), min(), if(a > b, x, y) ...): '1 + 2' set 3 live",
-            "random_number needs random_number.from/to; the API reference omits both modes"
+            "random_number needs random_number.from/to"
           ]
         },
         "random": {
           "required": false,
-          "type": "array"
+          "type": "object"
         },
-        "random.*.length": {
+        "random.length": {
           "required": false,
           "type": "int",
           "max": 10000,
-          "required_if": "mode,random"
+          "required_if": "mode,random",
+          "notes": [
+            "A $variable$ is not replaced here"
+          ]
         },
-        "random.*.characters": {
+        "random.characters": {
           "required": false,
           "type": "array",
           "in": [
@@ -1792,19 +1821,19 @@
             "user"
           ]
         },
-        "random.*.alphabet": {
+        "random.alphabet": {
           "required": false,
           "type": "string"
         },
         "date": {
           "required": false,
-          "type": "array"
+          "type": "object"
         },
-        "date.*.input": {
+        "date.input": {
           "required": false,
           "type": "string"
         },
-        "date.*.format": {
+        "date.format": {
           "required": false,
           "type": "string",
           "in": [
@@ -1813,24 +1842,30 @@
             "unix",
             "unixmicro",
             "user"
+          ],
+          "notes": [
+            "Any other gives iso8601"
           ]
         },
-        "date.*.user_format": {
+        "date.user_format": {
           "required": false,
-          "type": "string"
+          "type": "string",
+          "notes": [
+            "Had no effect live on 2026-12-23: format user gave iso8601"
+          ]
         },
         "random_number": {
           "required": false,
-          "type": "array",
+          "type": "object",
           "notes": [
-            "[{\"from\": 1, \"to\": 10}] for mode random_number"
+            "{\"from\": 1, \"to\": 10} for mode random_number"
           ]
         },
-        "random_number.*.from": {
+        "random_number.from": {
           "required": false,
           "type": "int"
         },
-        "random_number.*.to": {
+        "random_number.to": {
           "required": false,
           "type": "int"
         }
@@ -1839,7 +1874,7 @@
       "verified": {
         "status": "ok",
         "message": "$mcp_probe_var$ set to \"1\"",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "name": "mcp_probe_var",
@@ -1850,7 +1885,12 @@
       "params": {
         "provider_id": {
           "required": false,
-          "type": "string"
+          "type": "string",
+          "required_live": true,
+          "live_note": "without it the URL answers every request with a 500",
+          "notes": [
+            "\"password\" to log in with username and password, as webhook.site's own editor sends it (not verified live); otherwise the id of a provider"
+          ]
         },
         "host": {
           "required": true,
@@ -1880,18 +1920,23 @@
         }
       },
       "description": "Sftp download",
-      "note": "Needs a provider connected in the webhook.site Control Panel (provider_id).",
+      "note": "provider_id is \"password\" or the id of a provider connected in the webhook.site Control Panel.",
       "verified": {
-        "status": "server_error",
-        "message": "{\"success\": false, \"error\": {\"message\": \"Internal Error. Contact Webhook.site Support.\", \"id\": \"c6ef37e4e3714f39b64fd7ed1ff2f4d0\"}}",
-        "checked_at": "2026-09-03"
+        "status": "needs_provider",
+        "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
+        "checked_at": "2026-12-23"
       }
     },
     "sftp_upload": {
       "params": {
         "provider_id": {
           "required": false,
-          "type": "string"
+          "type": "string",
+          "required_live": true,
+          "live_note": "without it the URL answers every request with a 500",
+          "notes": [
+            "\"password\" to log in with username and password, as webhook.site's own editor sends it (not verified live); otherwise the id of a provider"
+          ]
         },
         "host": {
           "required": true,
@@ -1921,11 +1966,11 @@
         }
       },
       "description": "Sftp upload",
-      "note": "Needs a provider connected in the webhook.site Control Panel (provider_id).",
+      "note": "provider_id is \"password\" or the id of a provider connected in the webhook.site Control Panel.",
       "verified": {
-        "status": "server_error",
-        "message": "{\"success\": false, \"error\": {\"message\": \"Internal Error. Contact Webhook.site Support.\", \"id\": \"d627391584184168857da43528bfe594\"}}",
-        "checked_at": "2026-09-03"
+        "status": "needs_provider",
+        "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
+        "checked_at": "2026-12-23"
       }
     },
     "slack_send_message": {
@@ -1947,7 +1992,7 @@
       "verified": {
         "status": "runtime_error",
         "message": "Could not send Slack message: Client error: `POST https://example.com/` resulted in a `405 Method Not Allowed` response:\n<!doctype html><html lang=\"en\"><head><title>Example Domain</title><link rel=\"icon\" href=\"data:,\"><meta name=\"viewport\" c (truncated...)\n",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "webhook_url": "https://example.com/",
@@ -1965,7 +2010,7 @@
       "verified": {
         "status": "ok",
         "message": "Slept for 1 seconds",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "delay": "1"
@@ -1975,7 +2020,9 @@
       "params": {
         "provider_id": {
           "required": false,
-          "type": "string"
+          "type": "string",
+          "required_live": true,
+          "live_note": "the action failed without it: 'Missing provider ID'"
         },
         "host": {
           "required": true,
@@ -2007,9 +2054,9 @@
       "description": "Ssh run command",
       "note": "Needs a provider connected in the webhook.site Control Panel (provider_id).",
       "verified": {
-        "status": "server_error",
-        "message": "{\"success\": false, \"error\": {\"message\": \"Internal Error. Contact Webhook.site Support.\", \"id\": \"c270fb70c6cc4b9ba1941302f3cee108\"}}",
-        "checked_at": "2026-09-03"
+        "status": "needs_provider",
+        "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
+        "checked_at": "2026-12-23"
       }
     },
     "stop": {
@@ -2018,7 +2065,7 @@
       "verified": {
         "status": "ok",
         "message": "Stopped action execution.",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {}
     },
@@ -2038,7 +2085,7 @@
       "verified": {
         "status": "ok",
         "message": "Set global variable $mcp_probe_var$ to \"\"",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "name": "mcp_probe_var"
@@ -2059,7 +2106,7 @@
       "verified": {
         "status": "runtime_error",
         "message": "Action error: Template not found",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "template_id": 1
@@ -2085,7 +2132,7 @@
       "verified": {
         "status": "runtime_error",
         "message": "Action error: Source is not valid base64",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "source": "$request.content$",
@@ -2112,7 +2159,7 @@
       "verified": {
         "status": "ok",
         "message": "Encrypted text stored in $text_encrypt$",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "source": "$request.content$",
@@ -2157,13 +2204,21 @@
         "mappings": {
           "required": true,
           "type": "array"
+        },
+        "mappings.*.from": {
+          "required": true,
+          "type": "string"
+        },
+        "mappings.*.to": {
+          "required": false,
+          "type": "string"
         }
       },
       "description": "Map `source` to another value through a lookup table.",
       "verified": {
         "status": "ok",
         "message": "No matches for \"{\"a\":1,\"probe\":true}\"; set variable $probe_var$ to \"none\" (default)",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "source": "$request.content$",
@@ -2191,13 +2246,24 @@
         "replacements": {
           "required": true,
           "type": "array"
+        },
+        "replacements.*.from": {
+          "required": true,
+          "type": "string"
+        },
+        "replacements.*.to": {
+          "required": true,
+          "type": "string",
+          "notes": [
+            "\"\" removes the text"
+          ]
         }
       },
       "description": "Replace substrings in `source`.",
       "verified": {
         "status": "ok",
         "message": "Set variable $probe_var$ with 1 replacements",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "source": "$request.content$",
@@ -2233,7 +2299,7 @@
       "verified": {
         "status": "ok",
         "message": "Created 2 variables",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "delimiter": ",",
@@ -2256,7 +2322,7 @@
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       }
     },
     "validate_json": {
@@ -2280,7 +2346,7 @@
       "verified": {
         "status": "ok",
         "message": "JSON is valid.",
-        "checked_at": "2026-09-03"
+        "checked_at": "2026-12-23"
       },
       "example": {
         "source": "{\"a\": 1}"
@@ -2313,14 +2379,21 @@
           "required": false,
           "type": "int",
           "default": "100",
-          "max": 1000
+          "max": 1000,
+          "notes": [
+            "A $variable$ is not replaced here"
+          ]
         }
       },
       "description": "Fetch requests of another token into $variable_name$ (can repeat over them).",
       "verified": {
-        "status": "server_error",
-        "message": "{\"success\": false, \"error\": {\"message\": \"Internal Error. Contact Webhook.site Support.\", \"id\": \"70e522b3b5f442f5a217a30e38985aae\"}}",
-        "checked_at": "2026-09-03"
+        "status": "ok",
+        "message": "Found 2 requests. 65 variables created.",
+        "checked_at": "2026-12-23"
+      },
+      "example": {
+        "variable_name": "req",
+        "token_id": "4ff43d35-68a4-4992-a71c-28d39d36a994"
       }
     }
   }

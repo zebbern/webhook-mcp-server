@@ -1,10 +1,12 @@
-"""Replay real recorded exchanges through the real code and expect the recorded tool results.
+"""Replay real recorded exchanges through the real code: same requests sent, same tool results.
 
 The recordings under tests/recordings/live are produced by
 ``scripts/live_tool_check.py --record tests/recordings/live`` against the live
 API. Every HTTP response here was really returned by webhook.site; every
-expected tool result was really produced from it. Replaying them offline turns
-that live run into a regression test of the whole service layer.
+expected tool result was really produced from it, and every request had the
+effect the live check verified. Replaying them offline turns that live run into
+a regression test of the whole service layer. The requests are compared too:
+a mock answers a broken request just as happily as a correct one.
 
 Tools that leave webhook.site (follow_email_link) or depend on the socket
 (wait_for_request, wait_for_email) are skipped; their live coverage stays in
@@ -13,6 +15,8 @@ the tool check and the live_auth tier.
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -41,15 +45,10 @@ pytestmark = pytest.mark.skipif(not (RECORDINGS / "tools.json").exists(), reason
 def _load() -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
     calls = json.loads((RECORDINGS / "tools.json").read_text(encoding="utf-8"))["calls"]
     by_seq: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    seq = 0
     for line in (RECORDINGS / "http.jsonl").read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        entry = json.loads(line)
-        if entry["kind"] == "tool":
-            seq = entry["seq"]
-        else:
-            by_seq[seq].append(entry)
+        entry = json.loads(line) if line.strip() else {}
+        if entry.get("kind") == "http":
+            by_seq[entry["seq"]].append(entry)
     return calls, by_seq
 
 
@@ -74,9 +73,38 @@ def _response(entry: dict[str, Any]) -> httpx.Response:
     return httpx.Response(entry["status"], json=entry["response"], headers=headers)
 
 
+def _sent(request: httpx.Request) -> dict[str, Any]:
+    """A request in the form the recorder stores it."""
+    try:
+        body: Any = json.loads(request.content) if request.content else None
+    except ValueError:
+        body = request.content.decode("utf-8", errors="replace")
+    return _comparable(
+        {"method": request.method, "url": str(request.url.copy_with(query=None)), "params": dict(request.url.params), "json": body}
+    )
+
+
+def _comparable(entry: dict[str, Any]) -> dict[str, Any]:
+    params = {key: str(value) for key, value in (entry["params"] or {}).items()}
+    return {"method": entry["method"], "url": entry["url"], "params": params, "json": entry["json"]}
+
+
+def _take_date_from(requests: list[dict[str, Any]]) -> dt.datetime:
+    """check_for_callbacks looks back from now, the one part of a request that cannot be replayed."""
+    value = requests[0]["params"].pop("date_from")
+    return dt.datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc)
+
+
 class _Ctx:
     def __init__(self, app: AppContext) -> None:
         self.request_context = type("RC", (), {"lifespan_context": app})()
+
+
+@pytest.fixture(autouse=True)
+def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the live run waited for is in the recording already."""
+    sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda seconds: sleep(0))
 
 
 @pytest.mark.asyncio
@@ -106,4 +134,11 @@ async def test_replayed_tool_call_matches_live_result(tool, args, expected, exch
             # pre-parsing happen exactly as they did for the live client.
             registered = server.mcp._tool_manager.get_tool(tool)  # type: ignore[attr-defined]
             result = await registered.run(args, context=_Ctx(app))
+        sent = [_sent(call.request) for call in router.calls]
+    recorded = [_comparable(entry) for entry in exchanges]
+    if tool == "check_for_callbacks":
+        _take_date_from(recorded)
+        looked_back = dt.datetime.now(dt.timezone.utc) - _take_date_from(sent)
+        assert abs(looked_back - dt.timedelta(minutes=args["since_minutes"])) < dt.timedelta(minutes=1)
+    assert sent == recorded
     assert result == expected

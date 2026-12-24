@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from utils.http_client import WEBHOOK_SITE_API, WebhookHttpClient
+from tests.live_client import live_client
+from utils.http_client import WEBHOOK_SITE_API
 
 pytestmark = pytest.mark.live
 
@@ -24,7 +25,7 @@ class TestIntegration:
     @pytest.mark.asyncio
     async def test_full_webhook_lifecycle(self):
         """Test complete webhook lifecycle: create, send, get, delete."""
-        async with WebhookHttpClient() as client:
+        async with live_client() as client:
             # 1. Create webhook
             response = await client.post("/token")
             response.raise_for_status()
@@ -35,9 +36,10 @@ class TestIntegration:
             print(f"Created webhook: {token}")
             
             # 2. Send data
-            send_response = await client.post(
-                f"/{token}",
-                json_data={"test": "integration", "value": 123},
+            send_response = await client.request_raw(
+                "POST",
+                f"{WEBHOOK_SITE_API}/{token}",
+                json={"test": "integration", "value": 123},
             )
             assert send_response.status_code == 200
             print("Sent test data")
@@ -81,7 +83,7 @@ class TestIntegration:
     @pytest.mark.asyncio
     async def test_search_functionality(self):
         """Test search with various query types."""
-        async with WebhookHttpClient() as client:
+        async with live_client() as client:
             # Create webhook
             response = await client.post("/token")
             response.raise_for_status()
@@ -89,12 +91,9 @@ class TestIntegration:
             
             try:
                 # Send various requests
-                await client.post(f"/{token}", json_data={"type": "order", "id": 1})
-                await asyncio.sleep(0.2)
-                await client.post(f"/{token}", json_data={"type": "user", "id": 2})
-                await asyncio.sleep(0.2)
-                await client.post(f"/{token}", json_data={"type": "order", "id": 3})
-                await asyncio.sleep(0.5)
+                for number, kind in enumerate(("order", "user", "order"), 1):
+                    await client.request_raw("POST", f"{WEBHOOK_SITE_API}/{token}", json={"type": kind, "id": number})
+                await asyncio.sleep(2)
                 
                 # Search for 'order' type
                 results = await client.get(
@@ -102,8 +101,7 @@ class TestIntegration:
                     params={"query": "content:order"},
                 )
                 
-                # Should find matches
-                assert "data" in results
+                assert len(results["data"]) == 2
                 print(f"Search found {len(results['data'])} results for 'order'")
                 
             finally:
@@ -113,7 +111,7 @@ class TestIntegration:
     @pytest.mark.asyncio
     async def test_custom_response_configuration(self):
         """Test webhook with custom response configuration."""
-        async with WebhookHttpClient() as client:
+        async with live_client() as client:
             # Create webhook with custom config
             response = await client.post(
                 "/token",
@@ -134,10 +132,7 @@ class TestIntegration:
                 print("Custom webhook created with configuration")
                 
                 # Verify the custom response
-                test_response = await client.post(
-                    f"/{token}",
-                    json_data={"test": "custom"},
-                )
+                test_response = await client.request_raw("POST", f"{WEBHOOK_SITE_API}/{token}", json={"test": "custom"})
                 assert test_response.status_code == 201
                 print(f"Received custom status: {test_response.status_code}")
                 

@@ -11,12 +11,14 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from mcp.server import MCPServer
 
+from handlers.strict_arguments import StrictArgumentsServer
 from handlers.tools import register_tools
 from models.app_context import AppContext
 from services.account_service import AccountService
@@ -25,13 +27,17 @@ from services.bugbounty_service import BugBountyService
 from services.database_service import DatabaseService
 from services.request_service import RequestService
 from services.schedule_service import ScheduleService
-from services.status_service import StatusService
+from services.status_service import StatusService, server_version
 from services.webhook_service import WebhookService
 from utils.http_client import WebhookHttpClient
 from utils.safe_url import ALLOW_HOSTS_ENV, HostAllowList
 from utils.validation import resolve_default_expiry
 
 DEFAULT_EXPIRY_ENV = "WEBHOOK_SITE_DEFAULT_EXPIRY"
+
+# httpx logs every URL at INFO, and MCP clients keep a server's stderr in log files:
+# password-reset and magic links do not belong there.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 @asynccontextmanager
@@ -54,7 +60,7 @@ async def app_lifespan(_server: MCPServer[AppContext]) -> AsyncIterator[AppConte
         )
 
 
-mcp = MCPServer("webhook-site-mcp", lifespan=app_lifespan)
+mcp = StrictArgumentsServer("webhook-site-mcp", version=server_version(), lifespan=app_lifespan)
 register_tools(mcp)
 
 
