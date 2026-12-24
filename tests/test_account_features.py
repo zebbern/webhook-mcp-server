@@ -600,6 +600,50 @@ async def test_a_request_without_a_usable_answer_may_have_arrived(outcome: httpx
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_an_answer_given_through_set_response_does_not_name_the_request() -> None:
+    """Live, 2026-12-24: the first four have no X-Request-Id, and the requests were stored. The others can be set as well."""
+    answers = [httpx.Response(299, text="answered dynamically"), httpx.Response(200), httpx.Response(404, text="nothing here"), httpx.Response(422)]
+    could_be_set = [
+        httpx.Response(500, text="boom"),
+        httpx.Response(400, json={"error": "no such order"}),
+        httpx.Response(402, json={"error": {"message": "Your card was declined."}}),
+        httpx.Response(500, json={"error": {"message": "Entity not found"}}),
+        httpx.Response(422, json={"error": {"validation": {"amount": 5}}}),
+        httpx.Response(404, content=b"gone", headers={"Content-Type": "text/plain; charset=utf-16"}),  # a charset that is not true
+        httpx.Response(404, content=b"gone", headers={"Content-Type": "text/plain; charset=base64"}),
+        httpx.Response(400, content=b"[" * 200_000),
+    ]
+    respx.post(f"{WEBHOOK_SITE_API}/{TOKEN}").mock(side_effect=[*answers, *could_be_set])
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client).send_multiple(TOKEN, [{}] * 12)
+    entries = result.data["results"]
+    assert [entry.get("status_code") for entry in entries] == [299, 200] + [None] * 10
+    assert [entry.get("may_have_arrived") for entry in entries] == [None, None] + [True] * 10
+    assert "Sent 2/12" in result.message and "404 (nothing here). webhook.site may have stored the request all the same" in result.message
+    assert "custom action" not in str(entries).lower()
+    assert "422 (amount: 5)" in entries[8]["error"] and "404 (gone)" in entries[9]["error"] and "404 (gone)" in entries[10]["error"]
+
+
+NGINX_PAGE = "<html>\r\n<head><title>{0}</title></head>\r\n<body>\r\n<center><h1>{0}</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+SITE_PAGE = (
+    "<!-- Tip: Set the Accept header to application/json to get errors in JSON format. -->\n<!DOCTYPE html>\n<html>\n<head>\n"
+    "    <title>Error: This URL is rate limited. - Webhook.site</title>\n"
+)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_what_webhook_site_or_its_proxy_refuses_has_not_arrived() -> None:
+    """Live, 2026-12-23: nothing was stored. The last one is for a caller that does not ask for JSON."""
+    refusals = [httpx.Response(405, html=NGINX_PAGE.format("405 Not Allowed")), httpx.Response(413, html=NGINX_PAGE.format("413 Request Entity Too Large"))]
+    respx.post(f"{WEBHOOK_SITE_API}/{TOKEN}").mock(side_effect=[*refusals, httpx.Response(429, html=SITE_PAGE)])
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client).send_multiple(TOKEN, [{}] * 3)
+    assert "Sent 0/3" in result.message and "may_have_arrived" not in str(result.data) and "may have stored" not in str(result.data)
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_a_request_that_never_left_has_not_arrived() -> None:
     respx.post(f"{WEBHOOK_SITE_API}/{TOKEN}").mock(side_effect=httpx.ConnectError("All connection attempts failed"))
     async with WebhookHttpClient() as client:
@@ -956,7 +1000,10 @@ async def test_a_condition_cannot_wait_for_itself(decides: str) -> None:
 @respx.mock
 @pytest.mark.parametrize(("first_does", "named"), [("noop", [GATE, GATED]), ("stop", [GATE]), ("continue", [GATED])])
 async def test_three_conditions_in_a_row(first_does: str, named: list[str]) -> None:
-    """Not tried live, but it follows from two in a row. Behind a `stop` the second never runs, so the third always decides."""
+    """The first is live (2026-12-24): the second said no, the third was skipped, and what waits for the third ran.
+
+    The others follow from two in a row. Behind a `stop` the second never runs, so the third always decides.
+    """
     row = {"input": "a", "operator": "eq", "value": "b"}
     chain = [
         _action(FIRST_GATE, 0, "conditions", parameters=_rows(row, action=first_does)),

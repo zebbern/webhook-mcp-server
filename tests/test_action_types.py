@@ -184,7 +184,7 @@ def test_parameters_that_webhook_site_saves_but_cannot_use_are_refused(name: str
         ("modify_response", {"headers": "X-A: b c\r\nSet-Cookie: a=b\nSet-Cookie: c=d"}),
         ("modify_response", {"headers": "HTTP/1.1 200 OK\nX-A: 1"}),
         ("modify_response", {"headers": '{\n  "X-A": "b"\n}'}),
-        ("modify_response", {"headers": '{ "X-A": "b", "X-B": "c" }'}),  # not tried live, without the blanks it was
+        ("modify_response", {"headers": '{ "X-A": "b", "X-B": "c" }'}),
         ("conditions", {**CONDITIONS, "conditions": [{"input": 5, "operator": "ex", "value": ""}]}),
         ("conditions", {**CONDITIONS, "conditions": {"1": ROW, "3": ROW}}),
     ],

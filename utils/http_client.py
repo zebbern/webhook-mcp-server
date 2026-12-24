@@ -109,6 +109,19 @@ class RawResponse:
         return self.content.decode("utf-8", errors="replace")
 
 
+def _text(response: httpx.Response) -> str:
+    """The body as text, also when it does not fit the charset that someone set for the answer of a capture URL."""
+    try:
+        return response.text
+    except Exception:  # every codec fails in its own way: "UTF-16 stream does not start with BOM", an empty AssertionError
+        return response.content.decode("utf-8", errors="replace")
+
+
+def _listed(problems: dict[str, Any]) -> str:
+    """{field: [messages]} as text. The answer of a capture URL may hold something else in place of the list."""
+    return "; ".join(f"{field}: {' '.join(map(str, said)) if isinstance(said, list) else said}" for field, said in problems.items())
+
+
 def api_error(verb: str, path: str, response: httpx.Response) -> WebhookApiError:
     """Build a WebhookApiError that carries webhook.site's own error text.
 
@@ -116,9 +129,10 @@ def api_error(verb: str, path: str, response: httpx.Response) -> WebhookApiError
     or {field: [messages]}; surfacing that lets a caller fix the call.
     """
     detail = ""
+    text = _text(response)
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
     if isinstance(body, dict):
         error = body.get("error")
@@ -126,22 +140,22 @@ def api_error(verb: str, path: str, response: httpx.Response) -> WebhookApiError
             detail = str(error.get("message") or "")
             validation = error.get("validation")
             if isinstance(validation, dict):
-                detail += " " + "; ".join(f"{field}: {' '.join(map(str, msgs))}" for field, msgs in validation.items())
+                detail += " " + _listed(validation)
         elif isinstance(error, str):
             detail = error
         elif all(isinstance(value, list) for value in body.values()) and body:
-            detail = "; ".join(f"{field}: {' '.join(map(str, msgs))}" for field, msgs in body.items())
+            detail = _listed(body)
         elif body.get("message"):
             detail = str(body["message"])
-    if not detail and response.text:
-        detail = response.text[:200].replace("\n", " ")
+    if not detail:
+        detail = text[:200].replace("\n", " ")
     message = f"{verb} {path} failed: {response.status_code}"
     if detail:
         message += f" ({detail.strip()})"
     wait = retry_after_seconds(response) if response.status_code == 429 else None
     if wait is not None:
         message += f". Rate limited: retry after {int(wait)} seconds"
-    return WebhookApiError(message, status_code=response.status_code, response_body=response.text, retry_after=wait)
+    return WebhookApiError(message, status_code=response.status_code, response_body=text, retry_after=wait)
 
 
 def _rate_limit_max_wait() -> float:
@@ -269,7 +283,7 @@ class WebhookHttpClient:
             body: Any = response.json()
             is_text = False
         except ValueError:
-            body = response.text
+            body = _text(response)
             is_text = True
         try:
             await request.aread()  # streamed requests have not buffered their body yet

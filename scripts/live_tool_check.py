@@ -205,17 +205,24 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 async with httpx.AsyncClient(timeout=30) as http:
                     return await http.post(f"{SITE}/{token_a}", json={"dynamic": True})
 
-            pending = asyncio.create_task(slow_post())
-            for _ in range(10):  # until the held request is there: sending it takes a while on a busy machine
-                await asyncio.sleep(0.5)
-                newest = await c.call("get_request", webhook_token=token_a)
-                if newest["request"]["uuid"] != latest["request"]["uuid"]:
-                    break
-            answered = await c.call("update_request", webhook_token=token_a, request_id=newest["request"]["uuid"], response_content="answered dynamically", response_status=299)
-            response = await pending
+            async def answer_held(sending: Any) -> tuple[dict[str, Any], Any]:
+                """Answer a request that the URL holds, and return what its sender got."""
+                pending = asyncio.create_task(sending)
+                for _ in range(10):  # until the held request is there: sending it takes a while on a busy machine
+                    await asyncio.sleep(0.5)
+                    newest = (await c.call("get_request", webhook_token=token_a))["request"]["uuid"]
+                    if newest not in seen:
+                        break
+                seen.add(newest)
+                reply = await c.call("update_request", webhook_token=token_a, request_id=newest, response_content="answered dynamically", response_status=299)
+                return reply, await pending
+
+            seen = {latest["request"]["uuid"]}
+            answered, response = await answer_held(slow_post())
             c.expect(answered.get("response_delivered") is True and response.status_code == 299 and response.text == "answered dynamically", "update_request answered the held request", f"api_status={answered.get('response_api_status')}; caller got {response.status_code} {response.text[:30]!r}")
-            c.expect("x-request-id" in response.headers, "an answer from Set Response names the request, which is how send_requests knows it arrived", str(sorted(response.headers))[:200])
-            too_late = await c.call("update_request", webhook_token=token_a, request_id=newest["request"]["uuid"], response_content="too late")
+            answered, sent = await answer_held(c.call("send_requests", webhook_token=token_a, data={"dynamic": "tool"}))
+            c.expect(answered.get("response_delivered") is True and [entry.get("status_code") for entry in sent.get("results", [])] == [299], "send_requests counts a request as sent that was answered through Set Response", sent.get("message", ""))
+            too_late = await c.call("update_request", webhook_token=token_a, request_id=answered["request_id"], response_content="too late")
             c.expect(too_late.get("response_delivered") is False, "update_request says when nobody is waiting any more", f"api_status={too_late.get('response_api_status')}")
             await c.call("configure_webhook", webhook_token=token_a, listen=0)
 

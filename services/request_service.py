@@ -11,6 +11,7 @@ import asyncio
 import base64
 import csv
 import io
+import json
 import time
 from contextlib import AsyncExitStack
 from dataclasses import replace
@@ -113,14 +114,30 @@ def _pagination(data: dict[str, Any], returned: int) -> dict[str, Any]:
     return pagination_summary(data, pages_fetched=1, returned=returned, truncated=False)
 
 
+def _refused(body: str | None) -> bool:
+    """Whether the text of an answer is an error of webhook.site itself, or a page of its proxy (seen live).
+
+    Many an API has a text in error.message, so an answer that someone set may as well. "success" tells them apart.
+    """
+    try:
+        answer = json.loads(body or "")
+        return answer["success"] is False and isinstance(answer["error"]["message"], str)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return any(mark in (body or "") for mark in ("<center>nginx</center>", "Webhook.site</title>"))
+
+
 def _may_have_arrived(exc: Exception) -> bool:
-    """Whether webhook.site may have stored a request that got no usable answer.
+    """Whether webhook.site may have stored a request although its answer does not say so.
 
     Its proxy answers 502, or the connection just ends, when the status, a header or the delay set for a URL
-    spoils the answer. The request was stored each time (seen live).
+    spoils the answer. An answer given through Set Response does not name the request either, and from 400 on
+    it looks like an error. The request was stored each time (seen live).
     """
     unusable = (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError, httpx.DecodingError)
-    return getattr(exc, "status_code", None) in (502, 503, 504) or isinstance(exc.__cause__, unusable)
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        return isinstance(exc.__cause__, unusable)
+    return status in (502, 503, 504) or not _refused(getattr(exc, "response_body", None))
 
 
 def _proxy_transport(proxy: str) -> httpx.AsyncHTTPTransport:
@@ -1238,12 +1255,13 @@ class RequestService:
                     json=payload,
                     headers=headers,
                 )
-                # A URL that took the request says so, whatever status from 200 on it is set to answer. An unknown URL
-                # does not, nor one whose rate_limit action blocked the request (seen live).
-                if "x-request-id" not in response.headers:
+                # A URL that took the request names it, whatever status from 200 on it is set to answer. An unknown
+                # URL does not, nor one whose rate_limit action blocked the request, and they answer with 400 or more.
+                # An answer given through Set Response does not name the request either (all seen live).
+                if "x-request-id" not in response.headers and response.status_code >= 400:
                     error = api_error(method.upper(), f"/{webhook_token}", response)
                     # The answers of a URL with a broken action, "Internal Error" and "Entity not found", do not tell.
-                    if response.status_code == 500 or "Entity not found" in str(error):
+                    if _refused(error.response_body) and (response.status_code == 500 or "Entity not found" in str(error)):
                         raise WebhookApiError(
                             f"{error}. A custom action can cause this, such as one with wrong parameters or a provider_id that "
                             "does not exist. manage_custom_actions(action='list') names those it recognises in "

@@ -48,7 +48,7 @@ async def test_overlapping_calls_keep_their_own_exchanges(tmp_path: Path) -> Non
 
 
 def test_the_recordings_keep_the_header_that_says_a_url_took_the_request() -> None:
-    """Without it send_requests calls a request refused, in the replay as well."""
+    """Without it send_requests takes an answer from 400 on for an error, in the replay as well."""
     assert "x-request-id" in REPLAYED_HEADERS
     capture = re.compile(r"https://webhook\.site/[0-9a-f-]{36}")
     sent = [exchange for exchange in _recorded()[0] if exchange["kind"] == "http" and capture.fullmatch(exchange["url"]) and exchange["status"] == 200]
