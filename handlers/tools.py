@@ -49,9 +49,15 @@ Token = Annotated[
     str,
     Field(description="Webhook UUID or alias from create_webhook / configure_webhook; a webhook.site URL or {token}@emailhook.site address works too"),
 ]
-# webhook.site finds requests, files and actions by an id in lower case only, and runs an action
-# whose condition is given in upper case without looking at the condition (all seen live).
-Id = Annotated[str, AfterValidator(lambda value: value.lower() if looks_like_uuid(value) else value)]
+
+
+def _lower_id(value: Any) -> Any:
+    """webhook.site finds requests, files and actions by an id in lower case only, and runs an action whose condition
+    is given in upper case without looking at the condition (all seen live)."""
+    return value.lower() if looks_like_uuid(value) else value
+
+
+Id = Annotated[str, AfterValidator(_lower_id)]
 # Free text that often carries JSON (a response body, a note, a variable value).
 # The MCP SDK pre-parses JSON-looking strings into objects for any field whose
 # annotation is not exactly `str`, so accept the object form too and serialise it.
@@ -265,7 +271,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
         webhook_token: Token,
         ctx: Context[AppContext],
     ) -> dict[str, Any]:
-        """Show a webhook's settings, expiry, request count and every address.
+        """Show a webhook's settings, expiry, last request time and every address.
 
         Returns url, subdomain_url, force_status_url (append a status code to
         make the URL answer with it), api_url, email and dns for the token, plus
@@ -308,7 +314,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     ) -> dict[str, Any]:
         """List the webhooks (URLs / inboxes) in the account. Needs WEBHOOK_SITE_API_KEY.
 
-        Use to find an existing token, alias, request count or latest_request_at
+        Use to find an existing token, alias or latest_request_at
         before creating a new one. Returns pagination.
         """
 
@@ -384,7 +390,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
 
         Use when the user asks to find POSTs, a keyword, or only emails/DNS.
         query uses webhook.site search syntax: 'method:POST', 'content:verify',
-        'headers.user-agent:curl', 'type:web AND method:POST', '-method:GET'
+        'user_agent:curl', 'type:web AND method:POST', '-method:GET'
         (exclude), '_exists_:custom_action_errors', 'note:todo*',
         'country_code:DE', 'created_at:[now-1h TO now]'. Dates are
         'yyyy-MM-dd HH:mm:ss' or expressions like now-7d. Returns pagination
@@ -699,7 +705,7 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     ) -> dict[str, Any]:
         """Manage the Custom Actions webhook.site runs on every request or email a token receives.
 
-        action: types (all 63 action types; pass type= for one type's
+        action: types (63 action types; pass type= for one type's
         parameters, live-verified status and example) | variables
         ($request.*$ variables and modifiers) | script_reference (every
         WebhookScript function with its signature, for type=script) | list |
@@ -749,8 +755,6 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
                 return svc.list(webhook_token)
             if action in ("create", "test"):
                 action_types.validate_action(_require(type, "type", action), parameters)
-            elif action == "update" and type is not None:
-                action_types.validate_action(type, parameters, partial=True)
             if action == "create":
                 return svc.create(
                     webhook_token,
@@ -995,15 +999,21 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
             if action == "list":
                 validate_page(page)
                 return svc.list_templates(page=page)
-            if action in ("create", "update"):
-                for item in actions or []:
-                    if item.get("type"):  # without one the API refuses the template
-                        action_types.validate_action(str(item["type"]), item.get("parameters"))
+            steps = actions
+            if action in ("create", "update") and actions is not None:
+                steps = [{key: _lower_id(value) if key in ("uuid", "condition") else value for key, value in step.items()}
+                         for step in actions]
+                for number, step in enumerate(steps, 1):
+                    parameters = step.get("parameters") or {}  # webhook.site lists an action without any with []
+                    if not isinstance(parameters, dict):
+                        raise ValidationError(f"The parameters of action {number} must be an object")
+                    # Missing parameters are left to the API, like types the reference does not have.
+                    action_types.require_usable(str(step.get("type")), parameters)
             if action == "create":
-                return svc.create_template(_require(name, "name", action), actions=actions, variables=variables)
+                return svc.create_template(_require(name, "name", action), actions=steps, variables=variables)
             tid = _require_id(template_id, "template_id", action)
             if action == "update":
-                return svc.update_template(tid, name=name, actions=actions, variables=variables)
+                return svc.update_template(tid, name=name, actions=steps, variables=variables)
             return svc.delete_template(tid)
 
         return await _execute(_op)
@@ -1174,9 +1184,9 @@ def register_tools(mcp: MCPServer[AppContext]) -> None:
     ) -> dict[str, Any]:
         """Send one JSON body (data) or several (payloads) to the webhook URL to test capture.
 
-        Use when the user wants to send sample payloads or load-test, not when
-        they are waiting for a real site or email. Any HTTP method; delay_ms
-        spaces out multiple payloads.
+        Use for sample payloads or load tests, not when waiting for a real site
+        or email. Any HTTP method. Sent does not mean stored: request_limit,
+        dont_save or auth_basic can drop it.
         """
 
         def _op(webhook_token: str) -> Awaitable[ToolResult]:

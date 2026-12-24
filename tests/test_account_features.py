@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -20,7 +21,9 @@ from services.request_service import RequestService, preview_body
 from services.schedule_service import ScheduleService
 from services.webhook_service import WebhookService
 from utils.http_client import WEBHOOK_SITE_API, RawResponse, WebhookApiError, WebhookHttpClient
-from utils.validation import ValidationError, resolve_default_expiry
+from utils.validation import ValidationError, resolve_default_expiry, validate_http_status_code
+
+from tests.test_reliability import RATE_LIMITED
 
 TOKEN = "550e8400-e29b-41d4-a716-446655440000"
 BASE = f"{WEBHOOK_SITE_API}/token/{TOKEN}"
@@ -88,6 +91,25 @@ async def test_get_raw_caps_body_and_reports_content_type() -> None:
     assert body.content_type == "text/csv"
 
 
+class _Blocks(httpx.AsyncByteStream):
+    def __init__(self, *sizes: int) -> None:
+        self.sizes = sizes
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for size in self.sizes:
+            yield b"x" * size
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(("sizes", "cut"), [((40,), False), ((20, 20), False), ((40, 1), True), ((20, 20, 20), True), ((41,), True)])
+async def test_a_body_cut_exactly_at_the_limit_is_called_truncated(sizes: tuple[int, ...], cut: bool) -> None:
+    respx.get(f"{BASE}/request/r1/raw").mock(return_value=httpx.Response(200, stream=_Blocks(*sizes)))
+    async with WebhookHttpClient() as client:
+        body = await client.get_raw(f"/token/{TOKEN}/request/r1/raw", max_bytes=40)
+    assert (len(body.content), body.truncated) == (40, cut)
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_delete_raises_on_http_error() -> None:
@@ -148,12 +170,11 @@ async def test_configure_updates_existing_token_without_resetting_the_rest() -> 
 @pytest.mark.asyncio
 @respx.mock
 async def test_get_info_includes_every_address() -> None:
-    respx.get(BASE).mock(return_value=httpx.Response(200, json={"uuid": TOKEN, "alias": None, "requests": 3}))
+    respx.get(BASE).mock(return_value=httpx.Response(200, json={"uuid": TOKEN, "alias": None}))
     async with WebhookHttpClient() as client:
         result = await WebhookService(client).get_info(TOKEN)
     assert result.data["dns"] == f"{TOKEN}.dnshook.site"
     assert result.data["subdomain_url"] == f"https://{TOKEN}.webhook.site"
-    assert result.data["requests_count"] == 3
 
 
 def test_resolve_default_expiry() -> None:
@@ -167,24 +188,35 @@ def test_resolve_default_expiry() -> None:
         resolve_default_expiry("999999999")
 
 
+def test_a_status_no_answer_can_have_is_refused() -> None:
+    """Live: a URL set to 100, 102 or 199 stored each request, and the caller got a 502 or no answer."""
+    for status in (200, 204, 599):
+        validate_http_status_code(status)
+    for status in (100, 102, 199, 600):
+        with pytest.raises(ValidationError, match=f"must be 200-599, got {status}"):
+            validate_http_status_code(status)
+
+
 # --- request service --------------------------------------------------------
 
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_get_request_latest_retries_after_404_then_raw() -> None:
-    latest = respx.get(f"{BASE}/request/latest").mock(
+@pytest.mark.parametrize("request_id", [None, "", "r1"])
+async def test_the_raw_body_is_of_the_request_shown(request_id: str | None, no_retry_pause: None) -> None:
+    """Live: `latest` was already another one in the second call when requests kept coming in, and both calls can 404 at first."""
+    first = respx.get(f"{BASE}/request/{request_id or 'latest'}").mock(
         side_effect=[
-            httpx.Response(404, json={}),
+            *([] if request_id else [_not_found('Request "r1"')]),
             httpx.Response(200, json={"uuid": "r1", "type": "web", "method": "POST", "content": "{}"}),
         ]
     )
-    respx.get(f"{BASE}/request/latest/raw").mock(
-        return_value=httpx.Response(200, content=b'{"hello":1}', headers={"content-type": "application/json"})
+    raw = respx.get(f"{BASE}/request/r1/raw").mock(
+        side_effect=[_not_found('Request "r1"'), httpx.Response(200, content=b'{"hello":1}', headers={"content-type": "application/json"})]
     )
     async with WebhookHttpClient() as client:
-        result = await RequestService(client).get_request(TOKEN, raw=True)
-    assert latest.call_count == 2
+        result = await RequestService(client).get_request(TOKEN, request_id=request_id, raw=True)
+    assert first.call_count == (1 if request_id else 2) and raw.call_count == 2
     assert result.data["request"]["uuid"] == "r1"
     assert result.data["raw_body"] == '{"hello":1}'
 
@@ -206,12 +238,13 @@ def no_retry_pause(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 @respx.mock
+@pytest.mark.parametrize("request_id", [None, ""])
 @pytest.mark.parametrize("answer", ["Request", 'Request "e4c7b0f9-5c04-4c6b-a827-d443893ed21f"'], ids=["never used", "cleared"])
-async def test_get_request_of_an_empty_url_is_no_error(answer: str, no_retry_pause: None) -> None:
+async def test_get_request_of_an_empty_url_is_no_error(answer: str, request_id: str | None, no_retry_pause: None) -> None:
     respx.get(f"{BASE}/request/latest").mock(return_value=_not_found(answer))
     respx.get(f"{BASE}/requests").mock(return_value=_listed())
     async with WebhookHttpClient() as client:
-        result = await RequestService(client).get_request(TOKEN)
+        result = await RequestService(client).get_request(TOKEN, request_id=request_id)
     assert result.to_dict() == {"success": True, "message": "No requests found for this webhook", "request": None}
 
 
@@ -422,6 +455,28 @@ async def test_csv_export_with_large_and_binary_bodies() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_csv_export_says_when_the_limit_leaves_requests_out() -> None:
+    """Live: with limit=2 the file has two of three requests and does not say so."""
+    file = httpx.Response(200, content=b"uuid,type\na,web\nb,web\n", headers={"content-type": "text/csv"})
+    export = respx.get(f"{BASE}/requests/export").mock(return_value=file)
+    page = {"data": [{"uuid": "a"}], "per_page": 1, "current_page": 1, "is_last_page": False}
+    listing = respx.get(f"{BASE}/requests").mock(
+        side_effect=[httpx.Response(200, json={**page, "total": 3}), httpx.Response(200, json={**page, "total": 2}), httpx.Response(**RATE_LIMITED)]
+    )
+    async with WebhookHttpClient() as client:
+        service = RequestService(client)
+        left_out, complete, unknown = [await service.export_requests(TOKEN, limit=2, format="csv", query="type:web") for _ in range(3)]
+        fewer = await service.export_requests(TOKEN, limit=3, format="csv")
+    assert (left_out.data["truncated"], left_out.data["total"], left_out.message) == (True, 3, "Exported 2 requests as CSV (truncated)")
+    assert (complete.data["truncated"], complete.data["total"], complete.message) == (False, 2, "Exported 2 requests as CSV")
+    assert unknown.success and unknown.data["truncated"] is None and "Whether there are more is not known: " in unknown.message
+    assert listing.call_count == 3 and fewer.data["truncated"] is False, "below the limit nothing can be missing"
+    asked, exported = listing.calls[0].request.url.params, export.calls[0].request.url.params
+    assert dict(asked) == {**exported, "per_page": "1"} and exported["query"] == "type:web"
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_csv_export_says_that_array_is_no_error() -> None:
     """Live: custom_action_errors is the word Array for every request, whether an action failed or not."""
     exported, _ = _recorded_exports()
@@ -498,12 +553,58 @@ async def test_nothing_was_sent_to_a_url_that_does_not_exist() -> None:
         capture.side_effect = [httpx.Response(404, json=provider)]
         unknown = await service.send_multiple(TOKEN, [{}])
     assert broken.success is False and "500 (Internal Error" in broken.message and "unusable_actions" in broken.message
+    for refused in (blocked, broken, unknown, result):
+        assert "may have stored" not in refused.message and "may_have_arrived" not in refused.data["results"][-1]
     assert unknown.success is False and "404 (Entity not found)" in unknown.message and "provider_id that does not exist" in unknown.message
     assert "provider_id" not in result.message
     assert blocked.message.startswith("Sent 1/2") and "429 (This URL is rate limited.)" in blocked.message
     assert "unusable_actions" not in blocked.message
     assert result.success is False and result.message.startswith("Sent 1/2") and f'Token "{TOKEN}" not found' in result.message
     assert [entry["success"] for entry in result.data["results"]] == [True, False] and result.data["fail_count"] == 1
+
+
+PROXY_PAGE = "<html><body><h1>502 Bad Gateway</h1>\nThe server returned an invalid or incomplete response.\n</body></html>\n"
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        httpx.Response(502, html=PROXY_PAGE),  # the URL is set to answer 102 or 199, or a header has a blank in its name
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),  # 100 or 103
+        httpx.RemoteProtocolError("peer closed connection without sending complete message body (received 1 bytes, expected 5)"),
+        httpx.DecodingError("Error -3 while decompressing data: incorrect header check"),  # a Content-Encoding that is not true
+        httpx.ReadTimeout(""),  # it takes longer than we wait
+    ],
+    ids=["502 page", "no answer", "half an answer", "unreadable", "too slow"],
+)
+async def test_a_request_without_a_usable_answer_may_have_arrived(outcome: httpx.Response | Exception) -> None:
+    """Live: webhook.site had stored the request each time. "Sent 0/1" made people send it again."""
+    respx.post(f"{WEBHOOK_SITE_API}/{TOKEN}").mock(side_effect=[_captured(200), outcome])
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client).send_multiple(TOKEN, [{}, {}])
+    assert result.success is False and "Sent 1/2" in result.message
+    assert "may have stored the request all the same: look with get_webhook_requests before sending it again" in result.message
+    assert [entry.get("may_have_arrived") for entry in result.data["results"]] == [None, True]
+    assert "failed: ." not in result.message and "failed: 502 (<html>" in result.message or "request failed: " in result.message
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_request_that_never_left_has_not_arrived() -> None:
+    respx.post(f"{WEBHOOK_SITE_API}/{TOKEN}").mock(side_effect=httpx.ConnectError("All connection attempts failed"))
+    async with WebhookHttpClient() as client:
+        result = await RequestService(client).send_multiple(TOKEN, [{}])
+    assert result.data["results"] == [{"index": 0, "success": False, "error": "POST request failed: All connection attempts failed"}]
+
+
+@pytest.mark.asyncio
+async def test_sending_waits_for_the_slowest_answer_a_url_can_be_set_to() -> None:
+    """configure_webhook allows timeout=30 and listen=10. Live, timeout=30 alone ran into our own limit of 30 s."""
+    async with WebhookHttpClient() as client:
+        assert client._capture_client is not None and client._capture_client.timeout.read > 40
+        assert client.client.timeout.read == 30
 
 
 @pytest.mark.asyncio
@@ -525,12 +626,12 @@ async def test_send_multiple_uses_method_and_headers() -> None:
 @respx.mock
 async def test_account_list_tokens_formats_and_paginates() -> None:
     respx.get(f"{WEBHOOK_SITE_API}/token").mock(
-        return_value=httpx.Response(200, json=_page([{"uuid": TOKEN, "alias": "hook", "requests": 2, "premium": True}], 1, 1))
+        return_value=httpx.Response(200, json=_page([{"uuid": TOKEN, "alias": "hook", "premium": True}], 1, 1))
     )
     async with WebhookHttpClient(api_key="k") as client:
         result = await AccountService(client).list_tokens()
     hook = result.data["webhooks"][0]
-    assert hook["url"] == f"{WEBHOOK_SITE_API}/hook" and hook["requests_count"] == 2
+    assert hook["url"] == f"{WEBHOOK_SITE_API}/hook" and hook["premium"] is True
     assert result.data["pagination"]["is_last_page"] is True
 
 
@@ -728,6 +829,11 @@ def _action(uuid: str, order: int, type: str = "log", **fields: object) -> dict:
 
 COMPARE = {"input": "a", "operator": "eq", "value": "b", "action": "noop"}
 
+
+def _rows(*rows: dict, action: str = "noop") -> dict:
+    return {"conditions": list(rows), "mode": "all", "action": action}
+
+
 # Live, 2026-12-23: with each of these the action behind the condition ran although the condition failed.
 IGNORED = {
     "is no action of this webhook": [],
@@ -736,7 +842,8 @@ IGNORED = {
     "needs a lower order": [_action(GATE, 3, "conditions")],
     "is queued, and only decides": [_action(GATE, 1, "conditions", queue=True)],
     "has a condition itself": [_action(OTHER_GATE, 0, "conditions"), _action(GATE, 1, "conditions", condition=OTHER_GATE)],
-    "breaks, because": [_action(GATE, 1, "condition", parameters={**COMPARE, "operator": "regex"})],
+    "breaks, because type condition": [_action(GATE, 1, "condition", parameters={**COMPARE, "operator": "regex"})],
+    "breaks, because the regex 'b' has": [_action(GATE, 1, "conditions", parameters=_rows({"input": "a", "operator": "regex", "value": "b"}))],
 }
 
 
@@ -797,6 +904,61 @@ async def test_a_condition_that_works_is_accepted(type: str) -> None:
     assert GATED not in {**results[2].data["ignored_conditions"], **results[3].data.get("ignored_conditions", {})}
     assert all(json.loads(route.calls[0].request.content)["condition"] == GATE for route in (created, updated))
     assert not any("ignored_conditions" in result.data for result in results[:2])
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("decides", ["stop", "continue", "noop"])
+async def test_a_condition_behind_another_decides_when_that_one_ends_the_run(decides: str) -> None:
+    """Live: when `continue` fails nothing behind it runs. After `noop` or `stop` the action ran, without its own condition."""
+    row = {"input": "a", "operator": "eq", "value": "b"}
+    first = _action(OTHER_GATE, 0, "conditions", parameters=_rows(row, action=decides))
+    saved = [first, _action(GATE, 1, "conditions", parameters=_rows(row), condition=OTHER_GATE), _action(GATED, 2, condition=GATE)]
+    listing = respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": saved}))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        found = (await svc.list(TOKEN)).data.get("ignored_conditions", {})
+        listing.mock(return_value=httpx.Response(200, json={"data": [{**first, "queue": True}, *saved[1:]]}))
+        queued = (await svc.list(TOKEN)).data["ignored_conditions"]
+    assert list(found) == ([] if decides == "continue" else [GATED])
+    assert GATE in queued  # never tried live, so it is not called safe
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_type_that_webhook_site_does_not_know_gets_the_similar_names() -> None:
+    """The reference lacks some types, so webhook.site decides."""
+    recording = Path(__file__).parent / "recordings" / "action_types_live.json"
+    unknown = next(e for e in json.loads(recording.read_text(encoding="utf-8"))["exchanges"] if e["type"] == "http_request")
+    route = respx.post(f"{BASE}/test-action").mock(return_value=httpx.Response(unknown["status"], json=unknown["body"]))
+    # What it answered live to a log without text.
+    missing = respx.post(f"{BASE}/actions").mock(
+        return_value=httpx.Response(422, json={"success": False, "error": {"message": "Missing parameter: text", "id": ""}})
+    )
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        with pytest.raises(WebhookApiError, match=r"Invalid action type\)\. The reference has no .* 'http_request'\. Did you mean: http") as refused:
+            await svc.test(TOKEN, type="http_request", parameters={})
+        with pytest.raises(WebhookApiError, match=r"Missing parameter: text\)$"):
+            await svc.create(TOKEN, type="log", parameters={})
+    assert route.called and missing.called and refused.value.status_code == 422
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_an_update_says_when_a_saved_parameter_is_the_problem() -> None:
+    saved = _action(GATED, 1, "http", parameters={"url": "https://example.com/", "headers": {"X-A": "1"}})
+    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [saved]}))
+    updated = respx.put(f"{BASE}/actions/{GATED}").mock(return_value=httpx.Response(201, json=saved))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        with pytest.raises(ValidationError, match="needs headers as text.* was saved before: pass a new value for it as well, or null"):
+            await svc.update(TOKEN, GATED, parameters={"url": "https://example.com/new"})
+        with pytest.raises(ValidationError, match="needs headers as text") as given:
+            await svc.update(TOKEN, GATED, parameters={"headers": ["X-A: 1"]})
+        assert "saved before" not in str(given.value) and not updated.called
+        await svc.update(TOKEN, GATED, parameters={"url": "https://example.com/new", "headers": None})
+    assert json.loads(updated.calls[0].request.content)["parameters"] == {"url": "https://example.com/new"}
 
 
 @pytest.mark.asyncio

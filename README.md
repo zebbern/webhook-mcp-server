@@ -210,7 +210,7 @@ Without an account, URLs last 7 days, and webhook.site may let you create only o
 | --- | --- |
 | `create_webhook` | Create a disposable inbox to sign up on a website: HTTP URL, temp email, DNS. |
 | `configure_webhook` | Create a webhook with custom settings, or update one (pass webhook_token). |
-| `get_webhook_info` | Show a webhook's settings, expiry, request count and every address. |
+| `get_webhook_info` | Show a webhook's settings, expiry, last request time and every address. |
 | `get_webhook_email` | Return the temp inbox to sign up, verify, magic-link, or reset a password. |
 | `list_webhooks` | List the webhooks (URLs / inboxes) in the account. Needs WEBHOOK_SITE_API_KEY. |
 | `delete_webhook` | Permanently delete a webhook and every captured request/email. |

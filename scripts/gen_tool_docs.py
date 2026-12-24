@@ -49,7 +49,7 @@ GROUPS: list[tuple[str, list[str]]] = [
 
 def _type(schema: dict[str, Any]) -> str:
     if "enum" in schema:
-        return " | ".join(f"`{v}`" for v in schema["enum"])
+        return " \\| ".join(f"`{v}`" for v in schema["enum"])  # a bare | ends the table cell
     if "anyOf" in schema:
         parts = [_type(p) for p in schema["anyOf"] if p.get("type") != "null"]
         return " or ".join(dict.fromkeys(parts)) or "any"

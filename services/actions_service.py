@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from models.schemas import ToolResult
@@ -41,6 +43,17 @@ def _saved_parameters(action: dict[str, Any]) -> dict[str, Any]:
     return dict(parameters) if isinstance(parameters, dict) else {}
 
 
+@contextmanager
+def _naming_similar_types(type: str) -> Iterator[None]:
+    """webhook.site has types the reference lacks, so it decides. When it refuses one of those, name the similar ones."""
+    try:
+        yield
+    except WebhookApiError as exc:
+        if exc.status_code != 422 or type in action_types.all_types():
+            raise
+        raise WebhookApiError(f"{exc}. {action_types.not_in_reference(type)}", exc.status_code, exc.response_body) from exc
+
+
 async def _saved_actions(client: WebhookHttpClient, webhook_token: str) -> list[dict[str, Any]]:
     """The actions of a URL, in the order they run in."""
     data = await client.get(f"/token/{webhook_token}/actions")
@@ -54,6 +67,11 @@ def _find(actions: list[dict[str, Any]], action_id: str) -> dict[str, Any]:
     raise ValidationError(f"No custom action '{action_id}' on this webhook. action='list' shows the ids.")
 
 
+def _ends_the_run(gate: dict[str, Any]) -> bool:
+    """Whether nothing runs behind a condition that fails: continue means only when it matches (seen live, not queued)."""
+    return _saved_parameters(gate).get("action") == "continue" and not gate["queue"]
+
+
 def _ignored_conditions(actions: list[dict[str, Any]]) -> dict[str, str]:
     """Which actions run even when their condition fails, and why.
 
@@ -62,7 +80,6 @@ def _ignored_conditions(actions: list[dict[str, Any]]) -> dict[str, str]:
     """
     actions = sorted(actions, key=lambda action: (action.get("order", 0), action["uuid"]))  # as they run (seen live)
     place = {action["uuid"]: number for number, action in enumerate(actions)}
-    known_operators = action_types.all_types()["condition"]["params"]["operator"]["in"]
     ignored: dict[str, str] = {}
     for number, action in enumerate(actions):
         condition = action.get("condition")
@@ -79,10 +96,10 @@ def _ignored_conditions(actions: list[dict[str, Any]]) -> dict[str, str]:
             reason = "needs a lower order than this action"
         elif gate["queue"] and not (action.get("queue") and (action.get("delay") or 0) == gate["delay"]):
             reason = "is queued, and only decides for queued actions with the same delay"
-        elif gate["condition"] and condition not in ignored:
+        elif gate["condition"] and condition not in ignored and not _ends_the_run(actions[place[gate["condition"]]]):
             reason = "has a condition itself, and decides nothing when that one fails"
-        elif gate["type"] == "condition" and _saved_parameters(gate).get("operator") not in known_operators:
-            reason = "breaks, because type condition does not know its operator"
+        elif broken := action_types.broken_condition(gate["type"], _saved_parameters(gate)):
+            reason = f"breaks, because {broken}"
         else:
             continue
         ignored[action["uuid"]] = f"condition {condition} {reason}"
@@ -142,7 +159,8 @@ class ActionsService:
         if condition and order is not None:
             # Among actions of the same order the uuid decides, which nobody knows yet: "" is the first one.
             _require_condition([*await _saved_actions(self._client, webhook_token), {**payload, "uuid": ""}], "")
-        response = await self._client.post(f"/token/{webhook_token}/actions", json_data=payload)
+        with _naming_similar_types(type):
+            response = await self._client.post(f"/token/{webhook_token}/actions", json_data=payload)
         action = response.json()
         return ToolResult(
             success=True,
@@ -171,15 +189,21 @@ class ActionsService:
         actions = await _saved_actions(self._client, webhook_token)
         current = _find(actions, action_id)
         merged = _saved_parameters(current)
-        if type is not None and type != current.get("type"):
+        if type is None:
+            type = current["type"]
+        if type != current["type"]:
             merged = {}  # the saved ones belong to the old type
             action_types.validate_action(type, parameters or {})
         merged.update(parameters or {})
         merged = {key: value for key, value in merged.items() if value is not None}  # null removes one
-        if parameters:  # without new ones a broken action can still be disabled
-            action_types.require_usable(current.get("type", "") if type is None else type, merged)
+        reason = action_types.unusable(type, merged) if parameters else None  # without new ones a broken action can still be disabled
+        if reason:
+            given = {key: value for key, value in (parameters or {}).items() if value is not None}
+            if reason != action_types.unusable(type, given):
+                reason += ". That was saved before: pass a new value for it as well, or null to remove it"
+            raise ValidationError(reason)
         payload = _action_payload(
-            type if type is not None else current.get("type"),
+            type,
             order if order is not None else current.get("order"),
             merged,
             disabled if disabled is not None else current.get("disabled"),
@@ -192,7 +216,8 @@ class ActionsService:
         changed = [{**current, **payload} if action is current else action for action in actions]
         if condition:
             _require_condition(changed, action_id)
-        action = await self._client.put(f"/token/{webhook_token}/actions/{action_id}", json_data=payload)
+        with _naming_similar_types(type):
+            action = await self._client.put(f"/token/{webhook_token}/actions/{action_id}", json_data=payload)
         return _result("Custom action updated", changed, action=action)
 
     async def delete(self, webhook_token: str, action_id: str) -> ToolResult:
@@ -227,11 +252,12 @@ class ActionsService:
             params["action_id"] = action_id
         # The test endpoint validates `order` even for a throwaway action.
         payload = _action_payload(type, order if order is not None else 1, parameters or {}, None, None, None, None)
-        response = await self._client.post(
-            f"/token/{webhook_token}/test-action",
-            json_data=payload,
-            params=params or None,
-        )
+        with _naming_similar_types(type):
+            response = await self._client.post(
+                f"/token/{webhook_token}/test-action",
+                json_data=payload,
+                params=params or None,
+            )
         result = response.json()
         return ToolResult(
             success=bool(result.get("success", True)),

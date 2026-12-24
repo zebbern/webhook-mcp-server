@@ -67,8 +67,7 @@
     "description": null,
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:01",
-    "latest_request_at": null,
-    "requests_count": null
+    "latest_request_at": null
    }
   },
   {
@@ -107,7 +106,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:01",
     "latest_request_at": null,
-    "requests_count": null,
     "applied_settings": {
      "default_status": 201,
      "default_content": "{\"ok\": true}",
@@ -149,7 +147,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:01",
     "latest_request_at": null,
-    "requests_count": null,
     "premium_expires_at": null
    }
   },
@@ -185,7 +182,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:01",
     "latest_request_at": null,
-    "requests_count": null,
     "premium_expires_at": null
    }
   },
@@ -225,7 +221,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:01",
     "latest_request_at": null,
-    "requests_count": null,
     "updated_settings": {
      "default_status": 203,
      "timeout": 1,
@@ -267,7 +262,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:01",
     "latest_request_at": null,
-    "requests_count": null,
     "premium_expires_at": null
    }
   },
@@ -304,7 +298,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:03",
     "latest_request_at": "2026-12-23 19:29:05",
-    "requests_count": null,
     "updated_settings": {
      "alias": null
     }
@@ -359,8 +352,7 @@
       "description": "live tool check",
       "created_at": "2026-12-23 19:29:01",
       "updated_at": "2026-12-23 19:29:05",
-      "latest_request_at": "2026-12-23 19:29:05",
-      "requests_count": null
+      "latest_request_at": "2026-12-23 19:29:05"
      },
      {
       "token": "372c3b2d-786b-43f0-8b5a-21d5a482f62c",
@@ -385,8 +377,7 @@
       "description": null,
       "created_at": "2026-12-23 19:29:01",
       "updated_at": "2026-12-23 19:29:01",
-      "latest_request_at": null,
-      "requests_count": null
+      "latest_request_at": null
      }
     ],
     "pagination": {
@@ -453,7 +444,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:05",
     "latest_request_at": "2026-12-23 19:29:05",
-    "requests_count": null,
     "updated_settings": {
      "group_id": 3960
     }
@@ -1174,7 +1164,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:19",
     "latest_request_at": "2026-12-23 19:29:10",
-    "requests_count": null,
     "updated_settings": {
      "listen": 5
     }
@@ -1344,7 +1333,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:20",
     "latest_request_at": "2026-12-23 19:29:19",
-    "requests_count": null,
     "updated_settings": {
      "listen": 0
     }
@@ -3606,7 +3594,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:35",
     "latest_request_at": "2026-12-23 19:29:33",
-    "requests_count": null,
     "premium_expires_at": null
    }
   },
@@ -3643,7 +3630,6 @@
     "created_at": "2026-12-23 19:29:36",
     "updated_at": "2026-12-23 19:29:36",
     "latest_request_at": null,
-    "requests_count": null,
     "applied_settings": {
      "default_status": 204,
      "listen": 4
@@ -3974,7 +3960,6 @@
     "created_at": "2026-12-23 19:29:51",
     "updated_at": "2026-12-23 19:29:51",
     "latest_request_at": null,
-    "requests_count": null,
     "applied_settings": {
      "clone_from": "0396e9ba-f57b-4ca6-9b78-b6e185b95153"
     }
@@ -4012,7 +3997,6 @@
     "created_at": "2026-12-23 19:29:51",
     "updated_at": "2026-12-23 19:29:51",
     "latest_request_at": null,
-    "requests_count": null,
     "applied_settings": {
      "request_limit": 0
     }
@@ -4167,7 +4151,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:54",
     "latest_request_at": "2026-12-23 19:29:49",
-    "requests_count": null,
     "updated_settings": {
      "actions": false
     }
@@ -4320,7 +4303,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:56",
     "latest_request_at": "2026-12-23 19:29:54",
-    "requests_count": null,
     "updated_settings": {
      "actions": true
     }
@@ -4606,7 +4588,7 @@
    },
    "result": {
     "success": false,
-    "message": "Validation Error: Custom action 'conditions' needs mode to be one of one, all, none, not 'any'"
+    "message": "Validation Error: Custom action 'conditions' needs mode to be one of one, all, none, not 'any' (one: at least one matches)"
    }
   },
   {
@@ -4993,7 +4975,7 @@
    },
    "result": {
     "success": false,
-    "message": "Sent 0/1 requests successfully. POST /0396e9ba-f57b-4ca6-9b78-b6e185b95153 failed: 500 (Internal Error. Contact Webhook.site Support.). A custom action can cause this: one with a provider_id that does not exist, or with wrong parameters, which manage_custom_actions(action='list') names in unusable_actions",
+    "message": "Sent 0/1 requests successfully. POST /0396e9ba-f57b-4ca6-9b78-b6e185b95153 failed: 500 (Internal Error. Contact Webhook.site Support.). A custom action can cause this, such as one with wrong parameters or a provider_id that does not exist. manage_custom_actions(action='list') names those it recognises in unusable_actions; if there are none, disable the actions one by one",
     "total": 1,
     "success_count": 0,
     "fail_count": 1,
@@ -5001,7 +4983,7 @@
      {
       "index": 0,
       "success": false,
-      "error": "POST /0396e9ba-f57b-4ca6-9b78-b6e185b95153 failed: 500 (Internal Error. Contact Webhook.site Support.). A custom action can cause this: one with a provider_id that does not exist, or with wrong parameters, which manage_custom_actions(action='list') names in unusable_actions"
+      "error": "POST /0396e9ba-f57b-4ca6-9b78-b6e185b95153 failed: 500 (Internal Error. Contact Webhook.site Support.). A custom action can cause this, such as one with wrong parameters or a provider_id that does not exist. manage_custom_actions(action='list') names those it recognises in unusable_actions; if there are none, disable the actions one by one"
      }
     ]
    }
@@ -6850,7 +6832,6 @@
     "created_at": "2026-12-23 19:29:01",
     "updated_at": "2026-12-23 19:29:56",
     "latest_request_at": "2026-12-23 19:30:14",
-    "requests_count": null,
     "premium_expires_at": null
    }
   },

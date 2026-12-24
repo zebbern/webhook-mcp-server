@@ -83,7 +83,7 @@ class StatusService:
             except WebhookApiError as exc:
                 report["account"] = {
                     "reachable": exc.status_code is not None,
-                    "authenticated": exc.status_code not in (401, 403),
+                    "authenticated": False if exc.status_code in (401, 403) else None,  # any other error does not tell
                     "error": str(exc),
                 }
         else:
@@ -110,10 +110,13 @@ class StatusService:
                 "No WEBHOOK_SITE_API_KEY: URLs expire after 7 days, webhook.site may limit this IP address to one new URL "
                 "a day until it is verified, and account tools (list_webhooks, manage_*) return 401."
             )
-        if key_set and not report["account"].get("authenticated", True):
+        account = report["account"]
+        if key_set and account["authenticated"] is False:
             problems.append("The API rejected WEBHOOK_SITE_API_KEY.")
-        if not report["account"].get("reachable", False):
+        elif not account["reachable"]:
             problems.append("webhook.site is not reachable from this server (network, proxy or DNS).")
+        elif "error" in account:
+            problems.append(f"webhook.site did not answer as it should: {account['error']}")
         report["problems"] = problems
         return ToolResult(
             success=not problems,

@@ -20,6 +20,7 @@ from services.request_service import (
     preview_body,
 )
 from services.webhook_service import WebhookService
+from tests.test_realtime import _factory
 from utils.email_extract import extract_verification_codes
 from utils.http_client import WEBHOOK_SITE_API, WebhookHttpClient
 from utils.safe_url import ensure_public_http_url
@@ -317,7 +318,7 @@ async def test_wait_for_request_ignores_existing_by_default() -> None:
         return_value=httpx.Response(200, json={"data": [existing]})
     )
     async with WebhookHttpClient() as client:
-        service = RequestService(client)
+        service = RequestService(client, socket_factory=_factory(fail_connect=True))
         result = await service.wait_for_request(TOKEN, timeout_seconds=1)
     assert result.success is False
     assert result.data.get("timeout") is True

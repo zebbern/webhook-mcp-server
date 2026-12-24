@@ -33,6 +33,7 @@ from utils.http_client import (
     PAGE_SIZE_MAX,
     RAW_MAX_BYTES,
     WEBHOOK_SITE_API,
+    RawResponse,
     WebhookApiError,
     WebhookHttpClient,
     api_error,
@@ -110,6 +111,16 @@ def _event_uuid(event: dict[str, Any]) -> str | None:
 def _pagination(data: dict[str, Any], returned: int) -> dict[str, Any]:
     """Pagination summary for a single page of the requests list."""
     return pagination_summary(data, pages_fetched=1, returned=returned, truncated=False)
+
+
+def _may_have_arrived(exc: Exception) -> bool:
+    """Whether webhook.site may have stored a request that got no usable answer.
+
+    Its proxy answers 502, or the connection just ends, when the status, a header or the delay set for a URL
+    spoils the answer. The request was stored each time (seen live).
+    """
+    unusable = (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError, httpx.DecodingError)
+    return getattr(exc, "status_code", None) in (502, 503, 504) or isinstance(exc.__cause__, unusable)
 
 
 def _proxy_transport(proxy: str) -> httpx.AsyncHTTPTransport:
@@ -294,8 +305,9 @@ class RequestService:
             ToolResult with the request and what custom actions did for it, or request=None
             when the token exists and is empty
         """
-        path = f"/token/{webhook_token}/request/{request_id or 'latest'}"
+        request_id = request_id or None
         try:
+            path = f"/token/{webhook_token}/request/{request_id or 'latest'}"
             data = await self._get_with_latest_retry(path, retry=request_id is None)
         except WebhookApiError as exc:
             if exc.status_code != 404 or request_id is not None:
@@ -311,11 +323,10 @@ class RequestService:
                     data={"request": None},
                 )
             data = page["data"][0]
-            path = f"/token/{webhook_token}/request/{data['uuid']}"
 
         payload: dict[str, Any] = {"request": {**self._format_request(data), **_custom_action_results(data)}}
         if raw:
-            body = await self._client.get_raw(f"{path}/raw", accept="*/*", max_bytes=RAW_BODY_MAX_BYTES)
+            body = await self._raw_body(webhook_token, data["uuid"])  # `latest` may be another request by now
             payload["raw_body"] = body.text
             payload["raw_content_type"] = body.content_type
             payload["raw_truncated"] = body.truncated
@@ -334,6 +345,17 @@ class RequestService:
                 raise
             await asyncio.sleep(LATEST_RETRY_SECONDS)
             return await self._client.get(path)
+
+    async def _raw_body(self, webhook_token: str, request_id: str) -> RawResponse:
+        """The untouched body of a request. It can 404 for a moment even after the request itself was read (seen live)."""
+        path = f"/token/{webhook_token}/request/{request_id}/raw"
+        try:
+            return await self._client.get_raw(path, accept="*/*", max_bytes=RAW_BODY_MAX_BYTES)
+        except WebhookApiError as exc:
+            if exc.status_code != 404:
+                raise
+            await asyncio.sleep(LATEST_RETRY_SECONDS)
+            return await self._client.get_raw(path, accept="*/*", max_bytes=RAW_BODY_MAX_BYTES)
 
     async def update_request(
         self,
@@ -1216,15 +1238,16 @@ class RequestService:
                     json=payload,
                     headers=headers,
                 )
-                # A URL that took the request says so, whatever status it is set to answer. An unknown URL does not,
-                # nor one whose rate_limit action blocked the request (seen live).
+                # A URL that took the request says so, whatever status from 200 on it is set to answer. An unknown URL
+                # does not, nor one whose rate_limit action blocked the request (seen live).
                 if "x-request-id" not in response.headers:
                     error = api_error(method.upper(), f"/{webhook_token}", response)
                     # The answers of a URL with a broken action, "Internal Error" and "Entity not found", do not tell.
                     if response.status_code == 500 or "Entity not found" in str(error):
                         raise WebhookApiError(
-                            f"{error}. A custom action can cause this: one with a provider_id that does not exist, or with "
-                            "wrong parameters, which manage_custom_actions(action='list') names in unusable_actions"
+                            f"{error}. A custom action can cause this, such as one with wrong parameters or a provider_id that "
+                            "does not exist. manage_custom_actions(action='list') names those it recognises in "
+                            "unusable_actions; if there are none, disable the actions one by one"
                         )
                     raise error
                 results.append({
@@ -1234,11 +1257,14 @@ class RequestService:
                 })
                 success_count += 1
             except Exception as e:
-                results.append({
-                    "index": i,
-                    "success": False,
-                    "error": str(e)
-                })
+                entry = {"index": i, "success": False, "error": str(e)}
+                if _may_have_arrived(e):
+                    entry["error"] += (
+                        ". webhook.site may have stored the request all the same: "
+                        "look with get_webhook_requests before sending it again"
+                    )
+                    entry["may_have_arrived"] = True
+                results.append(entry)
                 fail_count += 1
             
             # Add delay between requests if specified
@@ -1304,13 +1330,18 @@ class RequestService:
                 "truncated": body.truncated,
                 "csv": csv_text,
             }
+            message = f"Exported {rows} requests as CSV"
+            if rows >= min(limit, PAGE_SIZE_MAX):  # the limit may have left some out, and only the list tells
+                try:
+                    page = await self._client.get(f"/token/{webhook_token}/requests", params={**filters, "per_page": 1})
+                    data["total"] = page["total"]
+                    data["truncated"] = body.truncated or page["total"] > rows
+                except WebhookApiError as exc:
+                    data["truncated"] = body.truncated or None
+                    message += f". Whether there are more is not known: {exc}"
             if ",Array," in csv_text:
                 data["custom_action_errors_note"] = "webhook.site writes Array whether an action failed or not; format=json has the ids"
-            return ToolResult(
-                success=True,
-                message=f"Exported {rows} requests as CSV" + (" (truncated)" if body.truncated else ""),
-                data=data,
-            )
+            return ToolResult(success=True, message=message + (" (truncated)" if data["truncated"] else ""), data=data)
 
         items, pagination = await self._client.paginate(
             f"/token/{webhook_token}/requests",

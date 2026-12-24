@@ -245,7 +245,7 @@
         }
       },
       "description": "Compare `input` with `value` using `operator`; `action` stop/continue/noop decides what happens when it passes.",
-      "note": "Single condition; it breaks with 'Unknown operator' on the other operators in webhook.site's docs. Prefer `conditions`, which knows them all. eq is equal to, neq is not equal to, sw starts with, ew ends with, ct contains, nct does not contain, gt/gte/lt/lte compare numbers",
+      "note": "Single condition; any other operator breaks it with 'Unknown operator'. Prefer `conditions`, which knows 14 more. eq is equal to, neq is not equal to, sw starts with, ew ends with, ct contains, nct does not contain, gt/gte/lt/lte compare numbers",
       "verified": {
         "status": "ok",
         "message": "Condition \"POST\" is equal to \"POST\" evaluated to YES: Execution continued.",
@@ -271,6 +271,9 @@
             "one",
             "all",
             "none"
+          ],
+          "notes": [
+            "one: at least one matches"
           ]
         },
         "action": {
@@ -1791,7 +1794,7 @@
           ],
           "notes": [
             "math evaluates `value` (+ - * / % ^, round(), min(), if(a > b, x, y) ...): '1 + 2' set 3 live",
-            "random_number needs random_number.from/to; the API reference omits both modes"
+            "random_number needs random_number.from/to"
           ]
         },
         "random": {
@@ -1884,7 +1887,10 @@
           "required": false,
           "type": "string",
           "required_live": true,
-          "live_note": "without it the URL answers every request with a 500"
+          "live_note": "without it the URL answers every request with a 500",
+          "notes": [
+            "\"password\" to log in with username and password, as webhook.site's own editor sends it (not verified live); otherwise the id of a provider"
+          ]
         },
         "host": {
           "required": true,
@@ -1914,7 +1920,7 @@
         }
       },
       "description": "Sftp download",
-      "note": "Needs a provider connected in the webhook.site Control Panel (provider_id).",
+      "note": "provider_id is \"password\" or the id of a provider connected in the webhook.site Control Panel.",
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",
@@ -1927,7 +1933,10 @@
           "required": false,
           "type": "string",
           "required_live": true,
-          "live_note": "without it the URL answers every request with a 500"
+          "live_note": "without it the URL answers every request with a 500",
+          "notes": [
+            "\"password\" to log in with username and password, as webhook.site's own editor sends it (not verified live); otherwise the id of a provider"
+          ]
         },
         "host": {
           "required": true,
@@ -1957,7 +1966,7 @@
         }
       },
       "description": "Sftp upload",
-      "note": "Needs a provider connected in the webhook.site Control Panel (provider_id).",
+      "note": "provider_id is \"password\" or the id of a provider connected in the webhook.site Control Panel.",
       "verified": {
         "status": "needs_provider",
         "message": "{\"success\": false, \"error\": {\"message\": \"Entity not found\", \"ids\": [\"1\"]}}",

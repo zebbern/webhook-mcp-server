@@ -11,7 +11,7 @@ pip install -e ".[dev]"
 pytest -m "not live and not live_auth"
 ```
 
-Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds the recorded HTTP exchanges from a real run through the current code and expects the same requests to be sent and the same tool results to come out. A mismatch means a regression or a platform change, never a guess. After a deliberate change to a request, record again.
+Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds the recorded HTTP exchanges from a real run through the current code and expects the same requests to be sent and the same tool results to come out. A mismatch means a regression or a platform change, never a guess. After a deliberate change to a request, record again. Nothing here reaches webhook.site: respx answers for it, and `tests/conftest.py` fails a test that would open a socket to it.
 
 `tests/test_docs_current.py` fails when `docs/TOOLS.md` or the README tool tables are stale (`python scripts/gen_tool_docs.py` regenerates both) or when the badge count is wrong.
 

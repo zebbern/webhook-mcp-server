@@ -214,6 +214,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             answered = await c.call("update_request", webhook_token=token_a, request_id=newest["request"]["uuid"], response_content="answered dynamically", response_status=299)
             response = await pending
             c.expect(answered.get("response_delivered") is True and response.status_code == 299 and response.text == "answered dynamically", "update_request answered the held request", f"api_status={answered.get('response_api_status')}; caller got {response.status_code} {response.text[:30]!r}")
+            c.expect("x-request-id" in response.headers, "an answer from Set Response names the request, which is how send_requests knows it arrived", str(sorted(response.headers))[:200])
             too_late = await c.call("update_request", webhook_token=token_a, request_id=newest["request"]["uuid"], response_content="too late")
             c.expect(too_late.get("response_delivered") is False, "update_request says when nobody is waiting any more", f"api_status={too_late.get('response_api_status')}")
             await c.call("configure_webhook", webhook_token=token_a, listen=0)
@@ -237,6 +238,16 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
                 c.expect(queued.get("action", {}).get("queue_id") == queue_id, "custom action attached to a queue profile", str(queued.get("action", {}).get("queue_id")))
             rejected = await c.call("manage_custom_actions", expect_success=False, webhook_token=token_a, action="create", type="http", parameters={})
             c.expect("url" in rejected.get("message", ""), "manage_custom_actions validates required params before calling the API", rejected.get("message", "")[:80])
+            # Disabled, so that no request meets the second one if webhook.site saves it without parameters.
+            misspelt, newer = [
+                await c.call("manage_custom_actions", expect_success=expected, webhook_token=token_a, action="create", type=type_, parameters={}, disabled=True)
+                for type_, expected in (("send_mail", False), ("google_sheets_find_row", None))
+            ]
+            c.expect("Did you mean: send_email" in misspelt.get("message", ""), "an action type webhook.site refuses is answered with a similar one", misspelt.get("message", ""))
+            said = [answer.get("message", "").split(" The reference has no")[0] for answer in (misspelt, newer)]
+            c.expect(said[0] != said[1], "webhook.site knows an action type that is newer than the reference", newer.get("message", ""))
+            if newer.get("action"):
+                await c.call("manage_custom_actions", webhook_token=token_a, action="delete", action_id=newer["action"]["uuid"])
             guard = await c.call("manage_custom_actions", webhook_token=token_a, action="create", type="condition", order=1, parameters={"input": "$request.type$", "operator": "neq", "value": "web", "action": "stop"})
             log_action = await c.call("manage_custom_actions", webhook_token=token_a, action="create", type="log", order=2, parameters={"text": "seen $request.method$"}, name="live check log")
             c.expect(log_action.get("action", {}).get("name") == "live check log", "manage_custom_actions create stores the name", str(log_action.get("action", {}).get("name")))
@@ -437,6 +448,8 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect(csv.get("csv", "").startswith("uuid,") and csv.get("request_count") == exported.get("request_count"), "export_webhook_data csv counts the same requests", f"{csv.get('request_count')} rows, {csv.get('csv', '').count(chr(10))} lines")
             failed_ids = [r.get("custom_action_errors") for r in exported.get("requests", [])]
             c.expect("format=json" in csv.get("custom_action_errors_note", "") and not any(failed_ids), "export_webhook_data csv says that Array is no error", f"json: {failed_ids}"[:120])
+            few = await c.call("export_webhook_data", webhook_token=token_a, format="csv", limit=2)
+            c.expect(few.get("request_count") == 2 and few.get("truncated") is True and few.get("total") == exported.get("request_count"), "export_webhook_data csv says when the limit left requests out", f"{few.get('request_count')} of {few.get('total')}")
             # The export endpoint allows 3 calls a minute; the 4th must fail with a clear wait, not hang.
             limited = None
             for _ in range(3):
@@ -456,14 +469,17 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
 
             bad_tpl = await c.call("manage_templates", expect_success=False, action="create", name=f"mcp-check-{token_a[:6]}", actions=[{"type": "conditions", "order": 1, "parameters": {"conditions": [row], "mode": "all", "action": "noop"}}])
             c.expect("in every row" in bad_tpl.get("message", ""), "manage_templates refuses actions with unusable parameters", bad_tpl.get("message", ""))
-            tpl = await c.call("manage_templates", action="create", name=f"mcp-check-{token_a[:6]}", actions=[{"type": "log", "order": 1, "parameters": {"text": "tpl"}}], variables=[{"name": "example", "value": "1"}])
+            tpl = await c.call("manage_templates", action="create", name=f"mcp-check-{token_a[:6]}", actions=[{"type": "log", "order": 1, "parameters": {"text": "tpl"}}, {"type": "stop", "order": 2, "parameters": {}}], variables=[{"name": "example", "value": "1"}])
             tpl_id = tpl.get("template", {}).get("id")
             if tpl_id:
                 cleanup.append(("manage_templates", {"action": "delete", "template_id": tpl_id}))
                 await c.call("manage_templates", action="update", template_id=tpl_id, name=f"mcp-check-{token_a[:6]}-2")
                 tpls = await c.call("manage_templates", action="list")
                 mine = next((t for t in tpls.get("templates", []) if t.get("id") == tpl_id), {})
-                c.expect(mine.get("name", "").endswith("-2") and len(mine.get("actions") or []) == 1, "manage_templates update kept name and actions", f"name={mine.get('name')} actions={len(mine.get('actions') or [])}")
+                listed = mine.get("actions") or []
+                c.expect(mine.get("name", "").endswith("-2") and len(listed) == 2, "manage_templates update kept name and actions", f"name={mine.get('name')} actions={len(listed)}")
+                same = await c.call("manage_templates", action="update", template_id=tpl_id, actions=listed)
+                c.expect(len(same.get("template", {}).get("actions") or []) == 2, "manage_templates takes the actions as its list returns them", str([step.get("parameters") for step in listed]))
 
             sched = await c.call("manage_schedules", action="create", name=f"mcp-check-{token_a[:6]}", interval="daily", request_url="https://example.com/", request_method="GET", timeout=10, require_cert_expiry=30)
             c.expect(sched.get("schedule", {}).get("require_cert_expiry") == 30, "manage_schedules require_cert_expiry (undocumented field) persists", str(sched.get("schedule", {}).get("require_cert_expiry")))

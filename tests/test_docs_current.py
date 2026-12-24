@@ -29,6 +29,26 @@ def test_generated_tool_reference_and_readme_tables_are_current() -> None:
     assert gen_tool_docs.splice_readme(readme, block) == readme, "README tool tables are stale; run scripts/gen_tool_docs.py"
 
 
+def test_every_row_of_the_tool_reference_has_its_four_cells() -> None:
+    """`one` | `all` in a cell ended it: Required and Default then showed other values."""
+    import gen_tool_docs
+
+    rows = [line for line in gen_tool_docs.OUT.read_text(encoding="utf-8").splitlines() if line.startswith("| ")]
+    assert len(rows) > 200 and [row for row in rows if len(re.findall(r"(?<!\\)\|", row)) != 5] == []
+
+
+def test_the_wheel_has_everything_the_server_imports() -> None:
+    import server  # noqa: F401
+
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    included = set(json.loads(re.search(r"^only-include = (\[.*\])$", project, re.MULTILINE)[1]))
+    files = [Path(module.__file__) for module in list(sys.modules.values()) if getattr(module, "__file__", None)]
+    ours = {file.relative_to(ROOT).parts for file in files if file.is_relative_to(ROOT)}
+    needed = {parts[0] for parts in ours if "site-packages" not in parts} - {"tests"}
+    assert {"server.py", "handlers", "models", "services", "utils"} <= needed <= included
+    assert all((ROOT / name).exists() for name in included)
+
+
 def test_readme_tool_tables_name_every_tool_and_the_badge_count_is_right() -> None:
     import gen_tool_docs
 

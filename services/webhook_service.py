@@ -83,7 +83,6 @@ def format_token(data: dict[str, Any]) -> dict[str, Any]:
         "created_at": data.get("created_at"),
         "updated_at": data.get("updated_at"),
         "latest_request_at": data.get("latest_request_at"),
-        "requests_count": data.get("requests"),
     }
 
 

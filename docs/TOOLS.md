@@ -75,7 +75,7 @@ events the filter selected.
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `webhook_token` | string | yes |  |
-| `request_type` | `web` | `email` | `dns` |  |  |
+| `request_type` | `web` \| `email` \| `dns` |  |  |
 | `date_from` | string |  |  |
 | `date_to` | string |  |  |
 | `query` | string |  |  |
@@ -131,13 +131,13 @@ through up to limit events; csv returns the account's CSV export
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `webhook_token` | string | yes |  |
-| `format` | `json` | `csv` |  | `json` |
+| `format` | `json` \| `csv` |  | `json` |
 | `limit` | integer |  | `100` |
-| `request_type` | `web` | `email` | `dns` |  |  |
+| `request_type` | `web` \| `email` \| `dns` |  |  |
 | `query` | string |  |  |
 | `date_from` | string |  |  |
 | `date_to` | string |  |  |
-| `sorting` | `newest` | `oldest` |  | `newest` |
+| `sorting` | `newest` \| `oldest` |  | `newest` |
 
 ## `extract_links_from_request`
 
@@ -188,13 +188,13 @@ hits with check_for_callbacks.
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `webhook_token` | string | yes |  |
-| `kind` | `ssrf` | `xss` | `canary` | yes |  |
+| `kind` | `ssrf` \| `xss` \| `canary` | yes |  |
 | `identifier` | string |  |  |
 | `include_dns` | boolean |  | `True` |
 | `include_ip` | boolean |  | `True` |
 | `include_cookies` | boolean |  | `True` |
 | `include_dom` | boolean |  | `True` |
-| `canary_type` | `url` | `dns` | `email` |  | `url` |
+| `canary_type` | `url` \| `dns` \| `email` |  | `url` |
 
 ## `get_request`
 
@@ -231,7 +231,7 @@ email. After the site sends mail, call wait_for_email.
 
 *read-only*
 
-Show a webhook's settings, expiry, request count and every address.
+Show a webhook's settings, expiry, last request time and every address.
 
 Returns url, subdomain_url, force_status_url (append a status code to
 make the URL answer with it), api_url, email and dns for the token, plus
@@ -260,7 +260,7 @@ since to get only what arrived after it, oldest first.
 | --- | --- | --- | --- |
 | `webhook_token` | string | yes |  |
 | `limit` | integer |  | `10` |
-| `request_type` | `web` | `email` | `dns` |  |  |
+| `request_type` | `web` \| `email` \| `dns` |  |  |
 | `page` | integer |  | `1` |
 | `since` | integer |  |  |
 
@@ -270,15 +270,15 @@ since to get only what arrived after it, oldest first.
 
 List the webhooks (URLs / inboxes) in the account. Needs WEBHOOK_SITE_API_KEY.
 
-Use to find an existing token, alias, request count or latest_request_at
+Use to find an existing token, alias or latest_request_at
 before creating a new one. Returns pagination.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `page` | integer |  | `1` |
 | `per_page` | integer |  | `50` |
-| `order_by` | `created_at` | `token_id` |  | `created_at` |
-| `order_direction` | `asc` | `desc` |  | `desc` |
+| `order_by` | `created_at` \| `token_id` |  | `created_at` |
+| `order_direction` | `asc` \| `desc` |  | `desc` |
 | `max_items` | integer |  | `200` |
 
 ## `manage_custom_actions`
@@ -287,7 +287,7 @@ before creating a new one. Returns pagination.
 
 Manage the Custom Actions webhook.site runs on every request or email a token receives.
 
-action: types (all 63 action types; pass type= for one type's
+action: types (63 action types; pass type= for one type's
 parameters, live-verified status and example) | variables
 ($request.*$ variables and modifiers) | script_reference (every
 WebhookScript function with its signature, for type=script) | list |
@@ -307,7 +307,7 @@ $request.type$. Never point http/send_request at a webhook.site URL
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
-| `action` | `list` | `create` | `update` | `delete` | `test` | `execute` | `types` | `variables` | `script_reference` | yes |  |
+| `action` | `list` \| `create` \| `update` \| `delete` \| `test` \| `execute` \| `types` \| `variables` \| `script_reference` | yes |  |
 | `webhook_token` | string |  |  |
 | `action_id` | string |  |  |
 | `request_id` | string |  |  |
@@ -335,10 +335,10 @@ params and returns up to 1000 rows.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
-| `action` | `list` | `create` | `update` | `delete` | `query` | yes |  |
+| `action` | `list` \| `create` \| `update` \| `delete` \| `query` | yes |  |
 | `database_id` | string |  |  |
 | `name` | string |  |  |
-| `plan` | `db-s` | `db-m` | `db-l` |  |  |
+| `plan` | `db-s` \| `db-m` \| `db-l` |  |  |
 | `group_id` | integer |  |  |
 | `query` | string |  |  |
 | `params` | array of any or object |  |  |
@@ -354,7 +354,7 @@ action: list | create | update | delete. Needs API key.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
-| `action` | `list` | `create` | `update` | `delete` | yes |  |
+| `action` | `list` \| `create` \| `update` \| `delete` | yes |  |
 | `variable_id` | integer |  |  |
 | `name` | string |  |  |
 | `value` | string or object or array of any |  |  |
@@ -372,7 +372,7 @@ configure_webhook(group_id=...).
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
-| `action` | `list` | `create` | `update` | `delete` | yes |  |
+| `action` | `list` \| `create` \| `update` \| `delete` | yes |  |
 | `group_id` | integer |  |  |
 | `name` | string |  |  |
 | `page` | integer |  | `1` |
@@ -390,7 +390,7 @@ with manage_custom_actions(queue=true, queue_id=...).
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
-| `action` | `list` | `create` | `update` | `delete` | yes |  |
+| `action` | `list` \| `create` \| `update` \| `delete` | yes |  |
 | `queue_id` | integer |  |  |
 | `name` | string |  |  |
 | `amount` | integer |  |  |
@@ -416,7 +416,7 @@ calls (e.g. DELETE .../token/{id}/request?date_to=now-7d with Api-Key).
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
-| `action` | `list` | `get` | `create` | `update` | `delete` | `run` | `logs` | yes |  |
+| `action` | `list` \| `get` \| `create` \| `update` \| `delete` \| `run` \| `logs` | yes |  |
 | `schedule_id` | integer |  |  |
 | `name` | string |  |  |
 | `interval` | string |  |  |
@@ -430,7 +430,7 @@ calls (e.g. DELETE .../token/{id}/request?date_to=now-7d with Api-Key).
 | `require_status_min` | integer |  |  |
 | `require_status_max` | integer |  |  |
 | `require_cert_expiry` | integer |  |  |
-| `sorting` | `newest` | `oldest` |  | `newest` |
+| `sorting` | `newest` \| `oldest` |  | `newest` |
 | `page` | integer |  | `1` |
 
 ## `manage_templates`
@@ -445,7 +445,7 @@ objects (type, order, parameters...); variables is a list of
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
-| `action` | `list` | `create` | `update` | `delete` | yes |  |
+| `action` | `list` \| `create` \| `update` \| `delete` | yes |  |
 | `template_id` | integer |  |  |
 | `name` | string |  |  |
 | `actions` | array of object |  |  |
@@ -463,7 +463,7 @@ member, 300 viewer.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
-| `action` | `list` | `invite` | `update` | `delete` | yes |  |
+| `action` | `list` \| `invite` \| `update` \| `delete` | yes |  |
 | `user_id` | integer |  |  |
 | `name` | string |  |  |
 | `email` | string |  |  |
@@ -499,7 +499,7 @@ Search captured events by method, body text, headers, type, or date.
 
 Use when the user asks to find POSTs, a keyword, or only emails/DNS.
 query uses webhook.site search syntax: 'method:POST', 'content:verify',
-'headers.user-agent:curl', 'type:web AND method:POST', '-method:GET'
+'user_agent:curl', 'type:web AND method:POST', '-method:GET'
 (exclude), '_exists_:custom_action_errors', 'note:todo*',
 'country_code:DE', 'created_at:[now-1h TO now]'. Dates are
 'yyyy-MM-dd HH:mm:ss' or expressions like now-7d. Returns pagination
@@ -509,11 +509,11 @@ first).
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `webhook_token` | string | yes |  |
-| `request_type` | `web` | `email` | `dns` |  |  |
+| `request_type` | `web` \| `email` \| `dns` |  |  |
 | `query` | string |  |  |
 | `date_from` | string |  |  |
 | `date_to` | string |  |  |
-| `sorting` | `newest` | `oldest` |  | `newest` |
+| `sorting` | `newest` \| `oldest` |  | `newest` |
 | `limit` | integer |  | `20` |
 | `page` | integer |  | `1` |
 | `since` | integer |  |  |
@@ -522,9 +522,9 @@ first).
 
 Send one JSON body (data) or several (payloads) to the webhook URL to test capture.
 
-Use when the user wants to send sample payloads or load-test, not when
-they are waiting for a real site or email. Any HTTP method; delay_ms
-spaces out multiple payloads.
+Use for sample payloads or load tests, not when waiting for a real site
+or email. Any HTTP method. Sent does not mean stored: request_limit,
+dont_save or auth_basic can drop it.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
@@ -604,5 +604,5 @@ return_existing=true if the request may already be there.
 | --- | --- | --- | --- |
 | `webhook_token` | string | yes |  |
 | `timeout_seconds` | integer |  | `60` |
-| `request_type` | `web` | `email` | `dns` |  |  |
+| `request_type` | `web` \| `email` \| `dns` |  |  |
 | `return_existing` | boolean |  | `False` |

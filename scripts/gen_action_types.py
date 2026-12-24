@@ -82,6 +82,11 @@ LIVE_REQUIRED = {
 COMPARISONS = ["eq", "neq", "sw", "ew", "ct", "nct", "gt", "gte", "lt", "lte"]
 CONDITIONS_OPERATORS = COMPARISONS + ["ex", "false", "true", "num", "int", "float", "json", "email", "domain", "url",
                                       "nex", "null", "nnull", "regex"]
+SFTP_LOGIN = {
+    "params": {"provider_id": {"notes": ["\"password\" to log in with username and password, as webhook.site's own editor sends it "
+                                         "(not verified live); otherwise the id of a provider"]}},
+    "note": "provider_id is \"password\" or the id of a provider connected in the webhook.site Control Panel.",
+}
 COMPARISON_MEANINGS = ("eq is equal to, neq is not equal to, sw starts with, ew ends with, ct contains, nct does not "
                        "contain, gt/gte/lt/lte compare numbers")
 NO_VARIABLE = "A $variable$ is not replaced here"
@@ -91,7 +96,7 @@ LIVE_ADDITIONS: dict[str, dict] = {
         "params": {
             "mode": {"in": ["text", "random", "random_number", "date", "math"],
                      "notes": ["math evaluates `value` (+ - * / % ^, round(), min(), if(a > b, x, y) ...): '1 + 2' set 3 live",
-                               "random_number needs random_number.from/to; the API reference omits both modes"]},
+                               "random_number needs random_number.from/to"]},
             "random.length": {"notes": [NO_VARIABLE]},
             "date.format": {"notes": ["Any other gives iso8601"]},
             "date.user_format": {"notes": ["Had no effect live on 2026-12-23: format user gave iso8601"]},
@@ -110,14 +115,17 @@ LIVE_ADDITIONS: dict[str, dict] = {
         },
     },
     "webhook_get_requests": {"params": {"max": {"notes": [NO_VARIABLE]}}},
+    "sftp_download": SFTP_LOGIN,
+    "sftp_upload": SFTP_LOGIN,
     "rabbitmq_get": {"note": "While its host cannot be reached, the URL answers every request with a 500 and stores none (live)."},
     "condition": {
-        "params": {"operator": {"in": COMPARISONS}},  # the docs name 20, the other ten broke live on 2026-12-23
-        "note": "Single condition; it breaks with 'Unknown operator' on the other operators in webhook.site's docs. "
-                "Prefer `conditions`, which knows them all. " + COMPARISON_MEANINGS,
+        "params": {"operator": {"in": COMPARISONS}},  # the docs named 20, the other ten broke live on 2026-12-23
+        "note": "Single condition; any other operator breaks it with 'Unknown operator'. Prefer `conditions`, which knows 14 more. "
+                + COMPARISON_MEANINGS,
     },
     "conditions": {
         "params": {
+            "mode": {"notes": ["one: at least one matches"]},
             "conditions.*.input": {"required": True, "type": "string", "notes": ["Variables are replaced in input and value"]},
             "conditions.*.operator": {"required": True, "type": "string", "in": CONDITIONS_OPERATORS},
             "conditions.*.value": {"required": True, "type": "string", "notes": [
@@ -167,7 +175,7 @@ LIVE_ADDITIONS: dict[str, dict] = {
 
 def apply_live_additions(types: dict) -> None:
     if "set_variable" in types:
-        # The docs write random.*.length, but it is one object: webhook.site itself calls it random.length.
+        # The docs wrote random.*.length until December 2026, but it is one object: webhook.site itself calls it random.length.
         settings = types["set_variable"]["params"]
         types["set_variable"]["params"] = {param.replace(".*.", "."): spec for param, spec in settings.items()}
     for name, extra in LIVE_ADDITIONS.items():
@@ -188,7 +196,7 @@ def apply_live_additions(types: dict) -> None:
                 entry["params"][parent]["type"] = "object"  # the docs call both a list and an object an array
 
 
-# Types the product docs describe but the API reference page omits; verified live.
+# Types the API reference page left out until December 2026; verified live.
 EXTRA_TYPES = {
     "mock": {
         "params": {

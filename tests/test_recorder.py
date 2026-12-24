@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from utils.recorder import Recorder, drop_other_objects, sanitize
+from utils.recorder import REPLAYED_HEADERS, Recorder, drop_other_objects, sanitize
 
 RECORDINGS = Path(__file__).parent / "recordings" / "live"
 
@@ -44,6 +45,14 @@ async def test_overlapping_calls_keep_their_own_exchanges(tmp_path: Path) -> Non
     calls = {line["name"]: line["seq"] for line in lines if line["kind"] == "tool"}
     owners = {line["url"].rsplit("/", 1)[1]: line["seq"] for line in lines if line["kind"] == "http"}
     assert owners == {"first": calls["wait_for_email"], "second": calls["send_requests"]}
+
+
+def test_the_recordings_keep_the_header_that_says_a_url_took_the_request() -> None:
+    """Without it send_requests calls a request refused, in the replay as well."""
+    assert "x-request-id" in REPLAYED_HEADERS
+    capture = re.compile(r"https://webhook\.site/[0-9a-f-]{36}")
+    sent = [exchange for exchange in _recorded()[0] if exchange["kind"] == "http" and capture.fullmatch(exchange["url"]) and exchange["status"] == 200]
+    assert len(sent) > 5 and all(exchange["headers"].get("x-request-id") for exchange in sent)
 
 
 def test_a_recording_does_not_say_where_or_on_whose_account_it_was_made() -> None:

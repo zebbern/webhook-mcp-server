@@ -156,3 +156,11 @@ async def test_csv_export_and_raw_body(client: WebhookHttpClient, token: str) ->
     exported = await requests.export_requests(token, format="csv")
     assert exported.data["csv"].startswith("uuid,")
     assert "three\nlines\nof text" in exported.data["csv"] and exported.data["request_count"] == 2
+
+
+async def test_a_long_raw_body_is_cut_and_says_so(client: WebhookHttpClient, token: str) -> None:
+    async with httpx.AsyncClient(timeout=30) as sender:
+        await sender.post(f"{WEBHOOK_SITE_API}/{token}", content="x" * 300_000)
+    await asyncio.sleep(2)
+    latest = await RequestService(client).get_request(token, raw=True)
+    assert len(latest.data["raw_body"]) == 262_144 and latest.data["raw_truncated"] is True

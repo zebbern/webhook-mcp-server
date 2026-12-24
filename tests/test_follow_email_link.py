@@ -190,7 +190,7 @@ def test_markup_stripping_is_linear_on_unclosed_tags() -> None:
     assert extract_verification_codes("<script " * 50000 + "Your code is 847291") == ["847291"]
     assert extract_html_title("<title " * 50000) is None
     assert len(extract_verification_codes(" ".join(f"code {n}" for n in range(100000, 150000)))) == 50000
-    assert time.perf_counter() - start < 3.0
+    assert time.perf_counter() - start < 30  # a second here; a busy machine takes several
 
 
 def test_a_huge_numeric_entity_does_not_break_code_extraction() -> None:

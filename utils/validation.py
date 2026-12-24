@@ -73,17 +73,18 @@ def validate_positive_int(
 
 def validate_http_status_code(status: int) -> None:
     """Validate HTTP status code is in valid range.
-    
+
+    webhook.site also takes 100 to 199, but no answer can end with one of those: the caller gets a 502
+    or a closed connection (seen live).
+
     Args:
         status: HTTP status code
-        
+
     Raises:
         ValidationError: If status code is invalid
     """
-    if not 100 <= status <= 599:
-        raise ValidationError(
-            f"HTTP status code must be 100-599, got {status}"
-        )
+    if not 200 <= status <= 599:
+        raise ValidationError(f"HTTP status code must be 200-599, got {status}")
 
 
 def validate_alias(alias: str) -> None:
@@ -188,7 +189,8 @@ def resolve_default_expiry(raw: str | None) -> int | None:
 
 ALIAS_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{3,32}$")
 # webhook.site tokens are always the dashed form; 32 bare hex characters is a valid alias.
-UUID_PATTERN = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+UUID_PATTERN = re.compile(f"^{_UUID.pattern}$")
 _TOKEN_HOSTS = ("webhook.site", "emailhook.site", "dnshook.site", "email.webhook.site")
 
 
@@ -204,9 +206,10 @@ def looks_like_alias(value: str) -> bool:
 def extract_token_reference(value: str) -> str:
     """Pull the token UUID or alias out of the forms people paste.
 
-    Accepts the bare value, https://webhook.site/{id}[/path], the subdomain form
-    https://{id}.webhook.site, {id}@emailhook.site (or @email.webhook.site) and
-    {id}.dnshook.site. Anything else is returned unchanged for validation.
+    Accepts the bare value, https://webhook.site/{id}[/path], the links of the web app
+    (/#!/view/{id}) and the API (/token/{id}), the subdomain form https://{id}.webhook.site,
+    {id}@emailhook.site (or @email.webhook.site) and {id}.dnshook.site. Anything else is
+    returned unchanged for validation.
     """
     if not isinstance(value, str):
         return value
@@ -216,7 +219,9 @@ def extract_token_reference(value: str) -> str:
         host, _, path = rest.partition("/")
         host = host.split(":")[0].lower()
         if host in _TOKEN_HOSTS:
-            return path.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+            first = re.split("[/?#]", path, maxsplit=1)[0]
+            uuid = _UUID.search(path) if first in ("", "token") else None
+            return uuid[0] if uuid else first
         for suffix in _TOKEN_HOSTS:
             if host.endswith("." + suffix):
                 # the token is the label right before the site domain; DNSHook

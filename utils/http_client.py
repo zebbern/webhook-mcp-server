@@ -13,7 +13,7 @@ import json
 import re
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 
@@ -26,6 +26,7 @@ logger = setup_logger(__name__)
 # API Configuration
 WEBHOOK_SITE_API = "https://webhook.site"
 DEFAULT_TIMEOUT = 30.0
+CAPTURE_TIMEOUT = 45.0  # a URL can be set to answer after 30 s, plus 10 s for Set Response
 DEFAULT_HEADERS = {
     "Accept": "application/json",
     "Content-Type": "application/json",
@@ -79,6 +80,18 @@ def retry_after_seconds(response: httpx.Response) -> float | None:
 
         return max(0.0, float(reset) - time.time())
     return None
+
+
+def _reason(exc: Exception) -> str:
+    return str(exc) or type(exc).__name__  # a timeout has no text
+
+
+def _request_failed(what: str, exc: httpx.RequestError) -> NoReturn:
+    """Raise what an API call reports when it got no answer."""
+    if isinstance(exc, httpx.LocalProtocolError) and "header" in str(exc):
+        # Only the key comes from outside, and httpx quotes it. It must not get into a chat.
+        raise ValidationError("WEBHOOK_SITE_API_KEY cannot be sent, it contains a line break or a control character") from None
+    raise WebhookApiError(f"{what} failed: {_reason(exc)}") from exc
 
 
 @dataclass
@@ -191,7 +204,7 @@ class WebhookHttpClient:
         """
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
-        self.api_key = api_key
+        self.api_key = (api_key or "").strip() or None  # one read from a file often ends in a line break
         self._client: httpx.AsyncClient | None = None
         self._capture_client: httpx.AsyncClient | None = None
         self.rate_limit_max_wait = _rate_limit_max_wait()
@@ -203,7 +216,7 @@ class WebhookHttpClient:
         """Enter async context manager."""
         headers = DEFAULT_HEADERS.copy()
         if self.api_key:
-            headers["Api-Key"] = self.api_key
+            headers["Api-Key"] = self.api_key.encode()  # as text httpx takes ASCII only
 
         recording = [self._record_response] if recorder.active() is not None else []
         # webhook.site drops idle keep-alive connections after a few seconds
@@ -220,7 +233,10 @@ class WebhookHttpClient:
         # included, so they must never carry the Api-Key header (it ended up in
         # the request history and in the recordings once). Separate client, no key.
         self._capture_client = httpx.AsyncClient(
-            timeout=self.timeout, headers=DEFAULT_HEADERS.copy(), event_hooks={"response": recording}, limits=limits
+            timeout=max(self.timeout, CAPTURE_TIMEOUT),
+            headers=DEFAULT_HEADERS.copy(),
+            event_hooks={"response": recording},
+            limits=limits,
         )
         return self
 
@@ -367,7 +383,7 @@ class WebhookHttpClient:
         except httpx.HTTPStatusError as e:
             raise api_error("GET", path, e.response) from e
         except httpx.RequestError as e:
-            raise WebhookApiError(f"Request failed: {str(e)}") from e
+            _request_failed("Request", e)
 
     async def get_raw(
         self,
@@ -412,28 +428,22 @@ class WebhookHttpClient:
                 response.raise_for_status()
                 chunks: list[bytes] = []
                 size = 0
-                truncated = False
                 async for chunk in response.aiter_bytes():
                     chunks.append(chunk)
                     size += len(chunk)
-                    if size >= max_bytes:
-                        truncated = size > max_bytes
+                    if size > max_bytes:  # with exactly max_bytes there may be more to come
                         break
-                content = b"".join(chunks)
-                if len(content) > max_bytes:
-                    content = content[:max_bytes]
-                    truncated = True
                 return RawResponse(
-                    content=content,
+                    content=b"".join(chunks)[:max_bytes],
                     content_type=response.headers.get("content-type", ""),
                     status_code=response.status_code,
                     url=str(response.url),
-                    truncated=truncated,
+                    truncated=size > max_bytes,
                 )
         except httpx.HTTPStatusError as e:
             raise api_error("GET", path, e.response) from e
         except httpx.RequestError as e:
-            raise WebhookApiError(f"Request failed: {str(e)}") from e
+            _request_failed("Request", e)
 
     async def paginate(
         self,
@@ -514,7 +524,7 @@ class WebhookHttpClient:
         except httpx.HTTPStatusError as e:
             raise api_error("POST", path, e.response) from e
         except httpx.RequestError as e:
-            raise WebhookApiError(f"POST request failed: {str(e)}") from e
+            _request_failed("POST request", e)
 
     async def put(
         self,
@@ -547,7 +557,7 @@ class WebhookHttpClient:
         except httpx.HTTPStatusError as e:
             raise api_error("PUT", path, e.response) from e
         except httpx.RequestError as e:
-            raise WebhookApiError(f"PUT request failed: {str(e)}") from e
+            _request_failed("PUT request", e)
 
     async def delete(
         self,
@@ -577,7 +587,7 @@ class WebhookHttpClient:
         except httpx.HTTPStatusError as e:
             raise api_error("DELETE", path, e.response) from e
         except httpx.RequestError as e:
-            raise WebhookApiError(f"DELETE request failed: {str(e)}") from e
+            _request_failed("DELETE request", e)
 
     async def request_raw(
         self,
@@ -604,4 +614,4 @@ class WebhookHttpClient:
                 headers=headers,
             )
         except httpx.RequestError as e:
-            raise WebhookApiError(f"{method.upper()} request failed: {str(e)}") from e
+            raise WebhookApiError(f"{method.upper()} request failed: {_reason(e)}") from e

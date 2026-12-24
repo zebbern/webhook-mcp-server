@@ -7,40 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-24
+
 ### Added
 
 - `get_request` shows what custom actions did for the request: what each one printed (`custom_action_output`) and which ones failed (`custom_action_errors`). `export_webhook_data(format="json")` has the same for every request, in full
-- Requests show the `note` that `update_request` set, also in the JSON export. Only the CSV export had it
-- `manage_custom_actions` reports saved actions that run even when their condition fails as `ignored_conditions`, for example after their condition was deleted or disabled
 - `manage_custom_actions` reports saved actions with parameters that webhook.site cannot use as `unusable_actions`. `send_requests` points there when a URL answers with a 500, where webhook.site only says to contact its support
-
-### Fixed
-
-- `get_request` on a URL that does not exist or has expired is an error. It used to be a success with "No requests found", like for a URL that is still empty. The same answer came after the newest request was deleted, even with older ones left; now the newest of those is returned
-- `export_webhook_data(format="csv")` counts requests. A body with line breaks used to count once per line, so 15 requests were reported as 57
-- `send_requests` to a URL that does not exist or has expired is an error, and so is a request that a `rate_limit` action of the URL blocked. All of them used to be reported as sent
-- `manage_custom_actions` refuses a `condition` that webhook.site would ignore: an unknown id, an action that is no condition, or a condition that is disabled, breaks, comes too late or waits in another queue run. The action used to be saved and ran every time, which matters most for a `send_email` that only its condition keeps from answering itself
-- The reference for `condition` actions lists the 10 operators that work. It used to list 20, and with the other ten, such as `ex` and `true`, webhook.site breaks the condition, so what it guards runs every time
-- `manage_custom_actions` and `manage_templates` refuse parameters that webhook.site saves but cannot use. After most of them the URL answered every request with a 500 and stored none, for example after `headers` of an `http` action as an object, or a row of `conditions` without `value`. Others did nothing without a word: a guard with `"action": "halt"` never stopped anything, and `"mode": "any"` meant all
-- The reference for custom actions says which settings are an object and which a list, and that every row of `conditions` needs a `value`. Its example for `random_number` was a list, which breaks the URL
-- The reference says that `sftp_download`, `sftp_upload`, `ssh_run_command`, `dropbox_download_file` and `dropbox_get_link` need a provider, and that `webhook_get_requests` works. The first three are refused without a `provider_id`: webhook.site saves them, and then the URL answers every request with a 500 or the action fails each time
-- A `condition` action takes an empty `input` or `value`, to check whether something is empty. They were refused as missing
-- `manage_custom_actions(action="test")` with an unknown `action_id` is an error. webhook.site leaves out the given action then, runs the saved ones, and the result looked like a success
-- `update_request` with an unknown `request_id` says that this request was not found, instead of `Token "token" not found`
-- The CSV export says that `Array` under `custom_action_errors` does not mean that an action failed; webhook.site writes it for every request
-- Ids in upper case work in every tool. webhook.site finds next to nothing by them, and an action whose `condition` was given in upper case ran every time
-- The server tells clients its version, which was empty. Run from a source folder, it and `server_status` report the version of that code; `server_status` used to report the one of the last `pip install -e`
-- After `pip install -e .` the `webhook-mcp-server` command runs the `server.py` of the source folder. It used to run a copy from the day of the installation; install once more to get rid of it
-- `scripts/get_temp_email.py` runs without the package installed, and uses the code of its own source folder
-
-## [3.0.1] - 2026-12-23
-
-### Added
-
+- `manage_custom_actions` reports saved actions that run even when their condition fails as `ignored_conditions`, for example after their condition was deleted or disabled
+- Requests show the `note` that `update_request` set, also in the JSON export. Only the CSV export had it
+- Custom action types that are newer than the reference, such as `google_sheets_find_row`, can be used. They go to webhook.site as they are, and when it refuses one, the answer names similar types
 - `delete_all_requests` and `export_webhook_data` take `request_type`. A filtered delete reports how many requests it `matched`
 
 ### Changed
 
+- `get_webhook_info` and `list_webhooks` no longer have `requests_count`. webhook.site does not give the number there, so it was always `null`; `get_webhook_requests` returns it as `total`
 - `mcp` is limited to versions below 3 and `httpx` below 1, so a new major version of either cannot break an installed server
 - `server_status` and the README say that webhook.site may let an unverified IP address create only one URL a day without an API key
 
@@ -49,22 +29,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A tool call with an argument the tool does not have is refused, with the closest real name, instead of running without it: `delete_all_requests(request_type="email")` used to delete everything and report success. Extra names that clients add on their own are still ignored: Gemini CLI's `wait_for_previous`, Cursor's `random_string`, names starting with an underscore, and whatever n8n before 2.5 sends along with its `toolCallId`. `delete_all_requests` ignores only the few names known to come from these clients
 - Where a tool needs an id, a blank one or anything else that cannot be an id is refused and nothing is sent. webhook.site takes a delete without an id for "delete all", so `delete_request` with a `request_id` of `""` or `"#3"` removed every request and reported "Request deleted successfully"
 - `delete_all_requests` refuses a blank filter and the text `null`, which used to delete everything, and reports a filter webhook.site cannot read (such as a date without a time), which used to delete nothing and report success
-- `manage_custom_actions(action="update")` keeps the parameters you do not mention; changing only the `url` of an http action used to erase its method and headers. `null` removes a parameter, and an unknown `action_id` is a clear error
-- `manage_custom_actions(action="test")` is no longer described as a dry run: it really runs the given action and every enabled saved action (a saved `send_email` sent its email)
+- Ids in upper case work in every tool. webhook.site finds next to nothing by them, and an action whose `condition` was given in upper case ran every time
+- `wait_for_email` and `wait_for_request` no longer time out on something that arrived: an event announced before the API could show it was dropped, and a newer event of another type hid the ones below it. There is always one last look, up to two seconds after the timeout, and a rate limit neither ends a wait nor keeps one from starting
+- `wait_for_email(return_existing=true)`, `wait_for_request` with a `request_type`, and `follow_email_link` find an email behind any number of newer events; they used to look at the newest 5 to 20 events of any kind
+- A wait that times out says when a matching event was already there before it began, and how to get it
+- A cancelled call cleans up after itself: `respond_to_next_request` turns `listen` off again, which used to stay on and keep every later caller waiting for ten seconds, and the waiting tools close their socket. Settings changed during `respond_to_next_request` are kept, and it says so when `listen` could not be set back
 - `respond_to_next_request` and `update_request` report a delivered reply as delivered again: webhook.site changed the Set Response status codes in late October (now `2` delivered, `1` nobody waiting), so every delivered reply was reported as a failure
+- `respond_to_next_request` answers a request that comes in while it is still connecting, and passes over emails, DNS lookups and requests whose caller has already gone
 - `get_webhook_requests` returns the newest requests first; the API's own order is oldest first, so `limit=10` returned the ten oldest
 - `since` returns the oldest new requests first in `search_requests` too, so `next_since` no longer skips matches that did not fit on the page. On an empty inbox `next_since` is `0` instead of `null`, so nothing that arrives before the next call is missed
 - `next_since` no longer passes over requests from a burst. webhook.site can list a newer capture before an older one, so `get_webhook_requests` and `search_requests` take three seconds longer when the newest capture is less than two seconds old, and then return everything that was captured before the call
-- `wait_for_email` and `wait_for_request` no longer time out on something that arrived: an event announced before the API could show it was dropped, and a newer event of another type hid the ones below it. There is always one last look, up to two seconds after the timeout, and a rate limit neither ends a wait nor keeps one from starting
-- `respond_to_next_request` answers a request that comes in while it is still connecting, and passes over emails, DNS lookups and requests whose caller has already gone
-- A cancelled call cleans up after itself: `respond_to_next_request` turns `listen` off again, which used to stay on and keep every later caller waiting for ten seconds, and the waiting tools close their socket. Settings changed during `respond_to_next_request` are kept, and it says so when `listen` could not be set back
-- `wait_for_email(return_existing=true)`, `wait_for_request` with a `request_type`, and `follow_email_link` find an email behind any number of newer events; they used to look at the newest 5 to 20 events of any kind
-- A wait that times out says when a matching event was already there before it began, and how to get it
 - `search_requests` with `request_type` and `query` returns only requests that match both; webhook.site reads the space between them as OR
+- `get_request` on a URL that does not exist or has expired is an error. It used to be a success with "No requests found", like for a URL that is still empty. The same answer came after the newest request was deleted, even with older ones left; now the newest of those is returned
+- `get_request(raw=true)` returns the raw body of the request it shows. While requests kept coming in, the body could be the one of the next request, or the call failed with a 404
+- A raw body or download that is cut exactly at the limit says so. It was reported as complete
+- `send_requests` to a URL that does not exist or has expired is an error, and so is a request that a `rate_limit` action of the URL blocked. All of them used to be reported as sent
+- When a request gets no answer it can read, `send_requests` says that it may have arrived (`may_have_arrived`) and to look before sending it again. webhook.site stores the request in such a case, but a lost connection was reported as not sent, and a 502 as sent
+- `send_requests` waits long enough for a URL with `timeout=30`. Every request to one was reported as not sent, without a reason, although webhook.site had stored it
+- A status below 200 is refused in `configure_webhook`, `respond_to_next_request`, `update_request` and `modify_response` actions, and so is a `modify_response` header with a blank in its name. webhook.site takes them but cannot send such an answer, so callers got a 502 or nothing
+- Links to the web app (`https://webhook.site/#!/view/...`) and the `api_url` that the tools return are taken as a `webhook_token`
+- `search_requests` gives `user_agent:curl` as its example. `headers.user-agent:curl` finds only requests whose header is exactly `curl`
+- `export_webhook_data(format="csv")` counts requests. A body with line breaks used to count once per line, so 15 requests were reported as 57
+- `export_webhook_data(format="csv")` says when `limit` left requests out, with their `total`. An export of the first 100 of 250 requests looked complete
+- The CSV export says that `Array` under `custom_action_errors` does not mean that an action failed; webhook.site writes it for every request
+- `update_request` with an unknown `request_id` says that this request was not found, instead of `Token "token" not found`
+- `manage_custom_actions(action="update")` keeps the parameters you do not mention; changing only the `url` of an http action used to erase its method and headers. `null` removes a parameter, and an unknown `action_id` is a clear error
+- `manage_custom_actions(action="test")` is no longer described as a dry run: it really runs the given action and every enabled saved action (a saved `send_email` sent its email)
+- `manage_custom_actions(action="test")` with an unknown `action_id` is an error. webhook.site leaves out the given action then, runs the saved ones, and the result looked like a success
+- `manage_custom_actions` refuses a `condition` that webhook.site would ignore: an unknown id, an action that is no condition, or a condition that is disabled, breaks (a `regex` without delimiters does), comes too late or waits in another queue run. The action used to be saved and ran every time, which matters most for a `send_email` that only its condition keeps from answering itself
+- `manage_custom_actions` and `manage_templates` refuse parameters that webhook.site saves but cannot use. After most of them the URL answered every request with a 500 and stored none, for example after `headers` of an `http` action as an object, or a row of `conditions` without `value`. Others did nothing without a word: a guard with `"action": "halt"` never stopped anything, and with `"mode": "any"` only the last row counted
+- The reference for `condition` actions lists the 10 operators that work. It used to list 20, and with the other ten, such as `ex` and `true`, webhook.site breaks the condition, so what it guards runs every time
+- The reference for custom actions says which settings are an object and which a list, and that every row of `conditions` needs a `value`. Its example for `random_number` was a list, which breaks the URL
+- The reference says that `sftp_download`, `sftp_upload`, `ssh_run_command`, `dropbox_download_file` and `dropbox_get_link` need a provider, and that `webhook_get_requests` works. The first three are refused without a `provider_id`: webhook.site saves them, and then the URL answers every request with a 500 or the action fails each time. For SFTP with a user name and password it is `"password"`, as in webhook.site's own editor
+- A `condition` action takes an empty `input` or `value`, to check whether something is empty. They were refused as missing
 - Downloads and CSV exports get the same single retry after a dropped connection as other reads
+- `server_status` reports a problem when webhook.site answers its check with an error such as a 503. It said "Server ready" and `authenticated: true`; the latter is `null` now, for not known
+- The server tells clients its version, which was empty. Run from a source folder, it and `server_status` report the version of that code; `server_status` used to report the one of the last `pip install -e`
+- After `pip install -e .` the `webhook-mcp-server` command runs the `server.py` of the source folder. It used to run a copy from the day of the installation; install once more to get rid of it
+- `scripts/get_temp_email.py` runs without the package installed, and uses the code of its own source folder
+- `docs/TOOLS.md` shows the right default for parameters with a fixed set of values
 
 ### Security
 
+- Blanks and line breaks around `WEBHOOK_SITE_API_KEY` no longer count. With one of them every tool failed and showed the whole key in its answer, and `server_status` said that webhook.site is not reachable. A key that cannot be sent at all is named as the problem and not shown
 - A small hostile email could freeze the server: 4.5 KB of unclosed `<a` tags took 20 seconds to parse, more took minutes. Every pattern that runs on a body is now linear, and an oversized numeric entity no longer makes an email unreadable
 - `download_request_file` sent your API key to Amazon S3, where webhook.site redirects attachment downloads. The key now stays with webhook.site
 - Password-reset and magic links opened by `follow_email_link` no longer end up in the MCP client's log files

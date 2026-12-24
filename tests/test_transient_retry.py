@@ -6,6 +6,10 @@ Seen live on 2026-09-03: one GET /token/{id}/requests in a 108-call run failed w
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 import respx
@@ -52,6 +56,27 @@ async def test_downloads_retry_once_after_a_dropped_connection_too() -> None:
         with pytest.raises(WebhookApiError):
             await client.get_raw(f"/token/{TOKEN}/requests/export", accept="text/csv")
     assert route.call_count == 3  # an answer, even a bad one, is not retried
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_lost_connection_is_no_verdict_on_an_action_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    """scripts/verify_action_types.py writes the verdict into the reference."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parent.parent / "scripts"))
+    import verify_action_types
+
+    monkeypatch.setattr(verify_action_types.asyncio, "sleep", AsyncMock())
+    recorded = json.loads(verify_action_types.RECORDING.read_text(encoding="utf-8"))["exchanges"]
+    refused = next(exchange["body"] for exchange in recorded if exchange["type"] == "not_a_real_type")
+    route = respx.post(f"{WEBHOOK_SITE_API}/token/{TOKEN}/test-action").mock(
+        side_effect=[httpx.ReadError(""), httpx.ReadError(""), httpx.Response(422, json=refused), *[httpx.ReadError("")] * 3]
+    )
+    async with WebhookHttpClient() as client:
+        assert await verify_action_types.attempt(client, TOKEN, {"type": "nope"}) == (422, refused)
+        assert route.call_count == 3
+        with pytest.raises(WebhookApiError, match="POST request failed: ReadError"):
+            await verify_action_types.attempt(client, TOKEN, {"type": "nope"})
+    assert route.call_count == 6
 
 
 @pytest.mark.asyncio

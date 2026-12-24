@@ -142,6 +142,24 @@ async def test_server_status_without_key_and_with_bad_key() -> None:
 
 
 @pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize("api_key", ["k", None])
+async def test_server_status_is_not_ready_when_the_check_itself_fails(api_key: str | None) -> None:
+    """An answer like this does not say whether the key is right. It used to be "Server ready" and authenticated."""
+    respx.get(url__startswith=f"{WEBHOOK_SITE_API}/token").mock(
+        side_effect=[httpx.Response(503, text="Service Unavailable"), httpx.Response(**RATE_LIMITED), httpx.ReadTimeout("")]
+    )
+    async with WebhookHttpClient(api_key=api_key) as client:
+        client.rate_limit_max_wait = 0
+        down, limited, silent = [await StatusService(client).report(check_socket=False) for _ in range(3)]
+    for report, problem in ((down, "failed: 503"), (limited, "Rate limited: retry after 58 seconds"), (silent, "not reachable")):
+        assert report.success is False and problem in report.message and "rejected" not in report.message
+        assert report.data["account"]["authenticated"] is (None if api_key else False)
+        assert report.data["account"]["reachable"] is (report is not silent)
+    assert silent.data["account"]["error"] == "Request failed: ReadTimeout"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["legacy", "auto"])  # the initialize handshake, and server/discover since 2026-07-28
 async def test_a_client_is_told_the_version_of_the_server(mode: str) -> None:
     project = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
