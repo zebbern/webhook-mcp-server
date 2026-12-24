@@ -75,7 +75,7 @@ def _ignored_conditions(actions: list[dict[str, Any]]) -> dict[str, str]:
     webhook.site stores any uuid as a condition. Unless that is a condition which has decided
     before the action's turn, the action just runs (each case seen live).
     """
-    actions = sorted(actions, key=lambda action: (action.get("order", 0), action["uuid"]))  # as they run (seen live)
+    actions = sorted(actions, key=lambda action: (action.get("order") or 0, action["uuid"]))  # as they run (seen live)
     place = {action["uuid"]: number for number, action in enumerate(actions)}
     ignored: dict[str, str] = {}
     skipped: set[str] = set()  # those whose own condition can fail, so that they do not run and decide nothing
@@ -91,9 +91,9 @@ def _ignored_conditions(actions: list[dict[str, Any]]) -> dict[str, str]:
             reason = f"is a {gate['type']} action"
         elif gate["disabled"]:
             reason = "is disabled"
-        elif place[condition] > number:
+        elif place[condition] >= number:
             reason = "needs a lower order than this action"
-        elif gate["queue"] and not (action.get("queue") and (action.get("delay") or 0) == gate["delay"]):
+        elif gate["queue"] and not (action.get("queue") and (action.get("delay") or 0) == (gate["delay"] or 0)):
             reason = "is queued, and only decides for queued actions with the same delay"
         elif broken := action_types.broken_condition(gate["type"], _saved_parameters(gate)):
             reason = f"breaks, because {broken}"
@@ -207,7 +207,8 @@ class ActionsService:
             blamed = reason.partition(f"'{type}' needs ")[2].split(" ")[0].split(".")[0]
             if blamed not in parameters and reason != action_types.unusable(type, given):
                 reason += ". That was saved before: pass a new value for it as well"
-                if blamed and blamed not in action_types.required_params(action_types.all_types()[type]):
+                required = action_types.required_params(action_types.all_types()[type])
+                if blamed and blamed not in required and not action_types.unusable(type, {**merged, blamed: None}):
                     reason += ", or null to remove it"
             raise ValidationError(reason)
         payload = _action_payload(

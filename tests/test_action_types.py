@@ -135,8 +135,8 @@ RANDOM = {"name": "v", "mode": "random_number"}
         ("validate_json", {"source": "{}", "schema": '{"type": "object",}'}, "schema as JSON or a URL"),
         ("validate_json", {"source": "{}", "schema": "null"}, "schema as JSON or a URL"),
         ("http", {**HTTP, "mode": "multipart", "multipart": ""}, "multipart as a list of objects"),
-        ("set_variable", {"name": "v", "mode": "date", "date": ""}, "date as an object"),
-        ("http", {**HTTP, "mode": "json", "multipart": "a=1"}, "multipart as a list of objects"),
+        ("set_variable", {"name": "v", "mode": "date", "date": ""}, "date as an object"),  # not tried live, "now" was
+        ("http", {**HTTP, "mode": "json", "multipart": "a=1"}, "multipart as a list of objects"),  # not tried live, mode text was
         # An unknown operator breaks the condition or never matches, like a regex without delimiters. An unknown action never
         # stops, with an unknown mode only the last row counts.
         ("condition", {**ROW, "operator": "ex", "action": "stop"}, "operator to be one of eq, .*, lte, not 'ex'. Type 'conditions' knows it"),
@@ -152,6 +152,7 @@ RANDOM = {"name": "v", "mode": "random_number"}
         ("modify_response", {"content": "c", "status": 103}, "the status 103"),
         ("modify_response", {"headers": "X-A: 1\nContent Type: text/html"}, "the header 'Content Type: text/html' has a blank in its name"),
         ("modify_response", {"headers": ": x"}, "the header ': x' has no name"),
+        ("modify_response", {"headers": '{"X-A": "1", "Content Type": "text/html"}'}, "the header 'Content Type: text/html' has a blank in its name"),  # as JSON not tried live
     ],
 )
 def test_parameters_that_webhook_site_saves_but_cannot_use_are_refused(name: str, parameters: dict, why: str) -> None:
@@ -183,7 +184,7 @@ def test_parameters_that_webhook_site_saves_but_cannot_use_are_refused(name: str
         ("modify_response", {"headers": "X-A: b c\r\nSet-Cookie: a=b\nSet-Cookie: c=d"}),
         ("modify_response", {"headers": "HTTP/1.1 200 OK\nX-A: 1"}),
         ("modify_response", {"headers": '{\n  "X-A": "b"\n}'}),
-        ("modify_response", {"headers": '{ "X-A": "b", "X-B": "c" }'}),
+        ("modify_response", {"headers": '{ "X-A": "b", "X-B": "c" }'}),  # not tried live, without the blanks it was
         ("conditions", {**CONDITIONS, "conditions": [{"input": 5, "operator": "ex", "value": ""}]}),
         ("conditions", {**CONDITIONS, "conditions": {"1": ROW, "3": ROW}}),
     ],

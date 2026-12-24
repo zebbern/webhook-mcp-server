@@ -227,7 +227,13 @@ def _broken_answer(parameters: dict[str, Any]) -> str | None:
     if re.match(r"\s*1\d\d(?!\d)", str(parameters.get("status"))):
         return f"no answer can have the status {parameters['status']}"
     headers = str(parameters.get("headers") or "")
-    for line in [] if headers.lstrip().startswith("{") else headers.splitlines():  # webhook.site takes JSON too (seen live)
+    lines = headers.splitlines()
+    if headers.lstrip().startswith("{"):  # webhook.site takes JSON too (seen live)
+        try:
+            lines = [f"{name}: {value}" for name, value in json.loads(headers).items()]
+        except ValueError:
+            lines = []
+    for line in lines:
         name, colon, _ = line.partition(":")
         if colon and len(name.split()) != 1:
             return f"the header '{line}' has " + ("a blank in its name" if name.strip() else "no name")

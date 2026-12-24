@@ -580,7 +580,7 @@ PROXY_PAGE = "<html><body><h1>502 Bad Gateway</h1>\nThe server returned an inval
         httpx.RemoteProtocolError("peer closed connection without sending complete message body (received 1 bytes, expected 5)"),
         httpx.DecodingError("Error -3 while decompressing data: incorrect header check"),  # a Content-Encoding that is not true
         httpx.ReadTimeout(""),  # it takes longer than we wait
-        httpx.ReadError(""),
+        httpx.ReadError(""),  # this one, 503 and 504 were not seen live, they are treated like the others
         httpx.Response(503, html=PROXY_PAGE),
         httpx.Response(504, html=PROXY_PAGE),
     ],
@@ -852,6 +852,10 @@ IGNORED = {
     "is queued, and only decides": [_action(GATE, 1, "conditions", queue=True)],
     "has a condition itself": [_action(OTHER_GATE, 0, "conditions"), _action(GATE, 1, "conditions", condition=OTHER_GATE)],
     "breaks, because type condition": [_action(GATE, 1, "condition", parameters={**COMPARE, "operator": "regex"})],
+    "breaks, because type condition does not": [
+        _action(OTHER_GATE, 0, "conditions"),
+        _action(GATE, 1, "condition", condition=OTHER_GATE, parameters={**COMPARE, "operator": "regex"}),
+    ],
     "breaks, because PHP cannot read the regex 'b'": [_action(GATE, 1, "conditions", parameters=_rows({"input": "a", "operator": "regex", "value": "b"}))],
 }
 
@@ -935,6 +939,21 @@ async def test_a_condition_behind_another_decides_when_that_one_ends_the_run(dec
 
 @pytest.mark.asyncio
 @respx.mock
+@pytest.mark.parametrize("decides", ["noop", "stop", "continue"])
+async def test_a_condition_cannot_wait_for_itself(decides: str) -> None:
+    """Not tried live. At its own turn it has not decided yet, so it runs, and then decides for those behind it."""
+    gate = _action(GATE, 1, "conditions", parameters=_rows({"input": "a", "operator": "eq", "value": "b"}, action=decides))
+    listing = respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [gate]}))
+    async with WebhookHttpClient(api_key="k") as client:
+        svc = ActionsService(client)
+        with pytest.raises(ValidationError, match="needs a lower order than this action"):
+            await svc.update(TOKEN, GATE, condition=GATE)
+        listing.mock(return_value=httpx.Response(200, json={"data": [{**gate, "condition": GATE}, _action(GATED, 2, condition=GATE)]}))
+        assert list((await svc.list(TOKEN)).data["ignored_conditions"]) == [GATE]
+
+
+@pytest.mark.asyncio
+@respx.mock
 @pytest.mark.parametrize(("first_does", "named"), [("noop", [GATE, GATED]), ("stop", [GATE]), ("continue", [GATED])])
 async def test_three_conditions_in_a_row(first_does: str, named: list[str]) -> None:
     """Not tried live, but it follows from two in a row. Behind a `stop` the second never runs, so the third always decides."""
@@ -971,6 +990,8 @@ async def test_a_type_that_webhook_site_does_not_know_gets_the_similar_names() -
             with pytest.raises(WebhookApiError, match=r"Invalid action type\)\. The reference has no .* 'http_request'\. Did you mean: http") as refused:
                 await call("http_request")
             assert refused.value.status_code == 422
+            with pytest.raises(WebhookApiError, match=r"Invalid action type\)$"):
+                await call("log")  # one of the reference is not "Did you mean: log"
             # The type is right then: "Did you mean: google_sheets_add_row" would lead to an action that writes.
             for answer, end in (({"success": False, "error": {"message": "Missing parameter: range", "id": ""}}, r"Missing parameter: range\)$"),
                                 ({"order": ["The order field is required."]}, r"The order field is required\.\)$")):
@@ -999,6 +1020,8 @@ async def test_an_update_says_when_a_saved_parameter_is_the_problem() -> None:
             ("set_variable", {"name": "v", "mode": "random_number", "random_number": {"from": 1, "to": 9}}, {"random_number": None}, False, None),
             ("conditions", {"conditions": [row], "mode": "any", "action": "noop"}, {"action": "stop"}, True, False),  # null: 422 "Missing parameter: mode"
             ("conditions", {"conditions": [{**row, "operator": "regex"}], "mode": "all", "action": "noop"}, {"action": "stop"}, True, False),
+            ("conditions", {"conditions": [row], "mode": "all", "action": "noop"}, {"conditions": [{**row, "operator": "regex"}]}, False, None),
+            ("set_variable", {"name": "v", "mode": "random_number", "random_number": [{"from": 1, "to": 9}]}, {"name": "w"}, True, False),  # its mode needs it
         ):
             listed.mock(return_value=httpx.Response(200, json={"data": [_action(GATED, 1, type, parameters=before)]}))
             with pytest.raises(ValidationError) as reason:
