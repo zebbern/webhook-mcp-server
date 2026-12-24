@@ -15,12 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `manage_custom_actions` reports saved actions with parameters that webhook.site cannot use as `unusable_actions`. `send_requests` points there when a URL answers with a 500, where webhook.site only says to contact its support
 - `manage_custom_actions` reports saved actions that run even when their condition fails as `ignored_conditions`, for example after their condition was deleted or disabled
 - Requests show the `note` that `update_request` set, also in the JSON export. Only the CSV export had it
-- Custom action types that are newer than the reference, such as `google_sheets_find_row`, can be used. They go to webhook.site as they are, and when it refuses one, the answer names similar types
+- Custom action types that are newer than the reference, such as `google_sheets_find_row`, can be used. They go to webhook.site as they are, and when it does not know one, the answer names similar types
 - `delete_all_requests` and `export_webhook_data` take `request_type`. A filtered delete reports how many requests it `matched`
 
 ### Changed
 
-- `get_webhook_info` and `list_webhooks` no longer have `requests_count`. webhook.site does not give the number there, so it was always `null`; `get_webhook_requests` returns it as `total`
+- `create_webhook`, `configure_webhook`, `get_webhook_info` and `list_webhooks` no longer have `requests_count`. webhook.site does not give the number there, so it was always `null`; `get_webhook_requests` returns it as `pagination.total`
 - `mcp` is limited to versions below 3 and `httpx` below 1, so a new major version of either cannot break an installed server
 - `server_status` and the README say that webhook.site may let an unverified IP address create only one URL a day without an API key
 
@@ -71,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Blanks and line breaks around `WEBHOOK_SITE_API_KEY` no longer count. With one of them every tool failed and showed the whole key in its answer, and `server_status` said that webhook.site is not reachable. A key that cannot be sent at all is named as the problem and not shown
+- Blanks and line breaks around `WEBHOOK_SITE_API_KEY` no longer count. With one of them every tool that sends the key failed and showed all of it in its answer, and `server_status` said that webhook.site is not reachable. A key that cannot be sent at all is named as the problem and not shown
 - A small hostile email could freeze the server: 4.5 KB of unclosed `<a` tags took 20 seconds to parse, more took minutes. Every pattern that runs on a body is now linear, and an oversized numeric entity no longer makes an email unreadable
 - `download_request_file` sent your API key to Amazon S3, where webhook.site redirects attachment downloads. The key now stays with webhook.site
 - Password-reset and magic links opened by `follow_email_link` no longer end up in the MCP client's log files

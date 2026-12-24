@@ -49,7 +49,9 @@ def _naming_similar_types(type: str) -> Iterator[None]:
     try:
         yield
     except WebhookApiError as exc:
-        if exc.status_code != 422 or type in action_types.all_types():
+        # A missing parameter or order says nothing against the type.
+        known = type in action_types.all_types() or "Missing parameter" in str(exc) or "is required" in str(exc)
+        if exc.status_code != 422 or known:
             raise
         raise WebhookApiError(f"{exc}. {action_types.not_in_reference(type)}", exc.status_code, exc.response_body) from exc
 
@@ -67,11 +69,6 @@ def _find(actions: list[dict[str, Any]], action_id: str) -> dict[str, Any]:
     raise ValidationError(f"No custom action '{action_id}' on this webhook. action='list' shows the ids.")
 
 
-def _ends_the_run(gate: dict[str, Any]) -> bool:
-    """Whether nothing runs behind a condition that fails: continue means only when it matches (seen live, not queued)."""
-    return _saved_parameters(gate).get("action") == "continue" and not gate["queue"]
-
-
 def _ignored_conditions(actions: list[dict[str, Any]]) -> dict[str, str]:
     """Which actions run even when their condition fails, and why.
 
@@ -81,6 +78,8 @@ def _ignored_conditions(actions: list[dict[str, Any]]) -> dict[str, str]:
     actions = sorted(actions, key=lambda action: (action.get("order", 0), action["uuid"]))  # as they run (seen live)
     place = {action["uuid"]: number for number, action in enumerate(actions)}
     ignored: dict[str, str] = {}
+    skipped: set[str] = set()  # those whose own condition can fail, so that they do not run and decide nothing
+    never: set[str] = set()  # those that never run, because their condition ends the run when it matches
     for number, action in enumerate(actions):
         condition = action.get("condition")
         if not condition or action.get("disabled"):
@@ -96,12 +95,18 @@ def _ignored_conditions(actions: list[dict[str, Any]]) -> dict[str, str]:
             reason = "needs a lower order than this action"
         elif gate["queue"] and not (action.get("queue") and (action.get("delay") or 0) == gate["delay"]):
             reason = "is queued, and only decides for queued actions with the same delay"
-        elif gate["condition"] and condition not in ignored and not _ends_the_run(actions[place[gate["condition"]]]):
-            reason = "has a condition itself, and decides nothing when that one fails"
         elif broken := action_types.broken_condition(gate["type"], _saved_parameters(gate)):
             reason = f"breaks, because {broken}"
         else:
-            continue
+            # Nothing runs behind a `stop` that matches or a `continue` that fails (seen live, not queued).
+            ends = None if gate["queue"] else _saved_parameters(gate).get("action")
+            if ends != "continue" and condition not in never:
+                skipped.add(action["uuid"])
+            if condition not in skipped:
+                if ends == "stop":
+                    never.add(action["uuid"])
+                continue
+            reason = "has a condition itself, and decides nothing when that one fails"
         ignored[action["uuid"]] = f"condition {condition} {reason}"
     return ignored
 
@@ -198,9 +203,12 @@ class ActionsService:
         merged = {key: value for key, value in merged.items() if value is not None}  # null removes one
         reason = action_types.unusable(type, merged) if parameters else None  # without new ones a broken action can still be disabled
         if reason:
-            given = {key: value for key, value in (parameters or {}).items() if value is not None}
-            if reason != action_types.unusable(type, given):
-                reason += ". That was saved before: pass a new value for it as well, or null to remove it"
+            given = {key: value for key, value in parameters.items() if value is not None}
+            blamed = reason.partition(f"'{type}' needs ")[2].split(" ")[0].split(".")[0]
+            if blamed not in parameters and reason != action_types.unusable(type, given):
+                reason += ". That was saved before: pass a new value for it as well"
+                if blamed and blamed not in action_types.required_params(action_types.all_types()[type]):
+                    reason += ", or null to remove it"
             raise ValidationError(reason)
         payload = _action_payload(
             type,

@@ -135,6 +135,8 @@ RANDOM = {"name": "v", "mode": "random_number"}
         ("validate_json", {"source": "{}", "schema": '{"type": "object",}'}, "schema as JSON or a URL"),
         ("validate_json", {"source": "{}", "schema": "null"}, "schema as JSON or a URL"),
         ("http", {**HTTP, "mode": "multipart", "multipart": ""}, "multipart as a list of objects"),
+        ("set_variable", {"name": "v", "mode": "date", "date": ""}, "date as an object"),
+        ("http", {**HTTP, "mode": "json", "multipart": "a=1"}, "multipart as a list of objects"),
         # An unknown operator breaks the condition or never matches, like a regex without delimiters. An unknown action never
         # stops, with an unknown mode only the last row counts.
         ("condition", {**ROW, "operator": "ex", "action": "stop"}, "operator to be one of eq, .*, lte, not 'ex'. Type 'conditions' knows it"),
@@ -142,7 +144,7 @@ RANDOM = {"name": "v", "mode": "random_number"}
         ("condition", {**ROW, "action": "halt"}, "action to be one of stop, continue, noop, not 'halt'"),
         ("condition", {**ROW, "action": "true"}, "not 'true'$"),
         ("conditions", {**CONDITIONS, "conditions": [ROW, {**ROW, "operator": "equals"}]}, "not 'equals'"),
-        ("conditions", {**CONDITIONS, "conditions": [ROW, {**ROW, "operator": "regex", "value": "web|dns"}]}, "breaks: the regex 'web|dns' has no delimiters"),
+        ("conditions", {**CONDITIONS, "conditions": [ROW, {**ROW, "operator": "regex", "value": "web|dns"}]}, r"breaks: PHP cannot read the regex 'web\|dns': it needs delimiters"),
         ("conditions", {**CONDITIONS, "mode": "any"}, "mode to be one of one, all, none, not 'any' .one: at least one matches"),
         ("text_map", {**MAP, "operator": "ex"}, "not 'ex' .Compared against each mapping"),
         # The caller got a 502 or a closed connection. The request was stored.
@@ -181,6 +183,7 @@ def test_parameters_that_webhook_site_saves_but_cannot_use_are_refused(name: str
         ("modify_response", {"headers": "X-A: b c\r\nSet-Cookie: a=b\nSet-Cookie: c=d"}),
         ("modify_response", {"headers": "HTTP/1.1 200 OK\nX-A: 1"}),
         ("modify_response", {"headers": '{\n  "X-A": "b"\n}'}),
+        ("modify_response", {"headers": '{ "X-A": "b", "X-B": "c" }'}),
         ("conditions", {**CONDITIONS, "conditions": [{"input": 5, "operator": "ex", "value": ""}]}),
         ("conditions", {**CONDITIONS, "conditions": {"1": ROW, "3": ROW}}),
     ],
@@ -199,6 +202,12 @@ def test_a_condition_may_compare_with_an_empty_text() -> None:
         action_types.validate_action("text_map", {**MAP, "default": ""})
 
 
+def test_a_schema_in_a_form_that_was_never_tried_is_left_to_webhook_site() -> None:
+    """The docs allow a URL, and the parameter is optional."""
+    for schema in ("https://example.com/schema.json", ""):
+        assert action_types.unusable("validate_json", {"source": "{}", "schema": schema}) is None
+
+
 def test_a_type_that_is_newer_than_the_reference_is_left_to_webhook_site() -> None:
     assert action_types.unusable("brand_new", {"headers": {}}) is None
     action_types.validate_action("brand_new", {})
@@ -210,7 +219,7 @@ def test_a_type_that_is_newer_than_the_reference_is_left_to_webhook_site() -> No
     ("works", "patterns"),
     [
         (True, ["/^[a-z]+$/", "/a/i", "[a-z]", "(foo|bar)", "{^a{2}$}", "<a>", "#a#", "~a~u", " /a/", "/a/ ", "_a_", "/a\\//", "%a%", '"a"', "(a(b)c)", "*a*", "-a-"]),
-        (False, ["^[a-z]+$", "[a-z]+", "(foo)(bar)", "\\d+", "abc", ".*", ".*foo.*", "/a", "/a/g", "", "/a\\/", "(a\\)", "((a)", "/a/b/"]),
+        (False, ["^[a-z]+$", "[a-z]+", "(foo)(bar)", "\\d+", "abc", ".*", ".*foo.*", "/a", "/a/g", "", "/a\\/", "(a\\)", "((a)", "/a/b/", "\\a\\"]),
     ],
 )
 def test_the_delimiters_of_a_regex_are_found_as_php_finds_them(works: bool, patterns: list[str]) -> None:
@@ -219,8 +228,9 @@ def test_the_delimiters_of_a_regex_are_found_as_php_finds_them(works: bool, patt
         parameters = {**CONDITIONS, "conditions": [{**ROW, "operator": "regex", "value": pattern}]}
         assert (action_types.unusable("conditions", parameters) is None) is works, pattern
         assert action_types.unusable("conditions", {**parameters, "conditions": [{**ROW, "value": pattern}]}) is None
-    parameters["conditions"][0]["value"] = "$request.query.pattern$"  # only webhook.site knows what it stands for
-    assert action_types.unusable("conditions", parameters) is None
+    for pattern in ("$request.query.pattern$", "$start$.*$end$"):  # only webhook.site knows what they stand for
+        parameters["conditions"][0]["value"] = pattern
+        assert action_types.unusable("conditions", parameters) is None
 
 
 def test_the_examples_and_every_operator_are_accepted() -> None:

@@ -1259,8 +1259,8 @@ class RequestService:
             except Exception as e:
                 entry = {"index": i, "success": False, "error": str(e)}
                 if _may_have_arrived(e):
-                    entry["error"] += (
-                        ". webhook.site may have stored the request all the same: "
+                    entry["error"] = (
+                        f"{entry['error'].rstrip('.')}. webhook.site may have stored the request all the same: "
                         "look with get_webhook_requests before sending it again"
                     )
                     entry["may_have_arrived"] = True

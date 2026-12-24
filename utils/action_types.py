@@ -217,7 +217,8 @@ def broken_condition(name: str, parameters: dict[str, Any]) -> str | None:
         rows = zip(_values(parameters, "conditions.*.operator"), _values(parameters, "conditions.*.value"))
         for value in (str(value) for operator, value in rows if operator == "regex"):
             if not VARIABLE.search(value) and not _is_regex(value):
-                return f"the regex '{value}' has no delimiters, as in /^[a-z]+$/"
+                return (f"PHP cannot read the regex '{value}': it needs delimiters, as in /^[a-z]+$/, a backslash before "
+                        "each one inside, and behind them only modifiers such as i (there is no g)")
     return None
 
 
@@ -225,7 +226,8 @@ def _broken_answer(parameters: dict[str, Any]) -> str | None:
     """Why what modify_response sets cannot be sent, None if it can. The caller gets a 502 or no answer (seen live)."""
     if re.match(r"\s*1\d\d(?!\d)", str(parameters.get("status"))):
         return f"no answer can have the status {parameters['status']}"
-    for line in str(parameters.get("headers") or "").splitlines():
+    headers = str(parameters.get("headers") or "")
+    for line in [] if headers.lstrip().startswith("{") else headers.splitlines():  # webhook.site takes JSON too (seen live)
         name, colon, _ = line.partition(":")
         if colon and len(name.split()) != 1:
             return f"the header '{line}' has " + ("a blank in its name" if name.strip() else "no name")

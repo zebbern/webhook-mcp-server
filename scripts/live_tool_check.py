@@ -240,7 +240,7 @@ async def run(api_key: str, record_dir: Path | None = None) -> int:
             c.expect("url" in rejected.get("message", ""), "manage_custom_actions validates required params before calling the API", rejected.get("message", "")[:80])
             # Disabled, so that no request meets the second one if webhook.site saves it without parameters.
             misspelt, newer = [
-                await c.call("manage_custom_actions", expect_success=expected, webhook_token=token_a, action="create", type=type_, parameters={}, disabled=True)
+                await c.call("manage_custom_actions", expect_success=expected, webhook_token=token_a, action="create", type=type_, order=9, parameters={}, disabled=True)
                 for type_, expected in (("send_mail", False), ("google_sheets_find_row", None))
             ]
             c.expect("Did you mean: send_email" in misspelt.get("message", ""), "an action type webhook.site refuses is answered with a similar one", misspelt.get("message", ""))

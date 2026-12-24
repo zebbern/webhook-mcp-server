@@ -67,7 +67,7 @@ async def test_the_key_stays_on_redirects_within_the_api_but_not_over_plain_http
 @respx.mock
 async def test_blanks_and_line_breaks_around_the_key_do_not_count() -> None:
     listing = respx.get(f"{WEBHOOK_SITE_API}/token").mock(return_value=httpx.Response(200, json={"data": []}))
-    for given, sent in ((f" {KEY}\r\n", KEY), (" \n", None), ("", None), (None, None)):
+    for given, sent in ((f" {KEY}\r\n", KEY), ("not\u2013ascii", "not\u2013ascii"), (" \n", None), ("", None), (None, None)):
         async with WebhookHttpClient(api_key=given) as client:
             await client.get("/token")
         assert client.api_key == sent and listing.calls.last.request.headers.get("Api-Key") == sent

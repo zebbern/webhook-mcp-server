@@ -467,10 +467,14 @@ async def test_csv_export_says_when_the_limit_leaves_requests_out() -> None:
         service = RequestService(client)
         left_out, complete, unknown = [await service.export_requests(TOKEN, limit=2, format="csv", query="type:web") for _ in range(3)]
         fewer = await service.export_requests(TOKEN, limit=3, format="csv")
+        export.mock(return_value=httpx.Response(200, content=b"uuid,type\n" + b"a,web\n" * 100, headers={"content-type": "text/csv"}))
+        listing.mock(side_effect=[httpx.Response(200, json={**page, "total": 250})])
+        capped = await service.export_requests(TOKEN, limit=500, format="csv")
     assert (left_out.data["truncated"], left_out.data["total"], left_out.message) == (True, 3, "Exported 2 requests as CSV (truncated)")
     assert (complete.data["truncated"], complete.data["total"], complete.message) == (False, 2, "Exported 2 requests as CSV")
     assert unknown.success and unknown.data["truncated"] is None and "Whether there are more is not known: " in unknown.message
-    assert listing.call_count == 3 and fewer.data["truncated"] is False, "below the limit nothing can be missing"
+    assert (capped.data["truncated"], capped.data["total"]) == (True, 250), "a page may hold only 100 rows, whatever the limit"
+    assert listing.call_count == 4 and fewer.data["truncated"] is False, "below the limit nothing can be missing"
     asked, exported = listing.calls[0].request.url.params, export.calls[0].request.url.params
     assert dict(asked) == {**exported, "per_page": "1"} and exported["query"] == "type:web"
 
@@ -576,8 +580,11 @@ PROXY_PAGE = "<html><body><h1>502 Bad Gateway</h1>\nThe server returned an inval
         httpx.RemoteProtocolError("peer closed connection without sending complete message body (received 1 bytes, expected 5)"),
         httpx.DecodingError("Error -3 while decompressing data: incorrect header check"),  # a Content-Encoding that is not true
         httpx.ReadTimeout(""),  # it takes longer than we wait
+        httpx.ReadError(""),
+        httpx.Response(503, html=PROXY_PAGE),
+        httpx.Response(504, html=PROXY_PAGE),
     ],
-    ids=["502 page", "no answer", "half an answer", "unreadable", "too slow"],
+    ids=["502 page", "no answer", "half an answer", "unreadable", "too slow", "lost", "503", "504"],
 )
 async def test_a_request_without_a_usable_answer_may_have_arrived(outcome: httpx.Response | Exception) -> None:
     """Live: webhook.site had stored the request each time. "Sent 0/1" made people send it again."""
@@ -587,7 +594,8 @@ async def test_a_request_without_a_usable_answer_may_have_arrived(outcome: httpx
     assert result.success is False and "Sent 1/2" in result.message
     assert "may have stored the request all the same: look with get_webhook_requests before sending it again" in result.message
     assert [entry.get("may_have_arrived") for entry in result.data["results"]] == [None, True]
-    assert "failed: ." not in result.message and "failed: 502 (<html>" in result.message or "request failed: " in result.message
+    assert "failed: ." not in result.message and ".." not in result.message
+    assert "request failed: " in result.message if isinstance(outcome, Exception) else f"failed: {outcome.status_code} (<html>" in result.message
 
 
 @pytest.mark.asyncio
@@ -817,6 +825,7 @@ async def test_action_update_without_saved_parameters_or_without_the_action() ->
 
 
 GATE, OTHER_GATE, GATED = "6daee8d0-8234-4761-9350-ba5df7b40bd5", "387c19e0-20ac-469c-921c-d3f8ecd89a43", "c2be10d0-d88c-4411-b564-8b9797765564"
+FIRST_GATE = "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
 
 
 def _action(uuid: str, order: int, type: str = "log", **fields: object) -> dict:
@@ -843,7 +852,7 @@ IGNORED = {
     "is queued, and only decides": [_action(GATE, 1, "conditions", queue=True)],
     "has a condition itself": [_action(OTHER_GATE, 0, "conditions"), _action(GATE, 1, "conditions", condition=OTHER_GATE)],
     "breaks, because type condition": [_action(GATE, 1, "condition", parameters={**COMPARE, "operator": "regex"})],
-    "breaks, because the regex 'b' has": [_action(GATE, 1, "conditions", parameters=_rows({"input": "a", "operator": "regex", "value": "b"}))],
+    "breaks, because PHP cannot read the regex 'b'": [_action(GATE, 1, "conditions", parameters=_rows({"input": "a", "operator": "regex", "value": "b"}))],
 }
 
 
@@ -918,10 +927,27 @@ async def test_a_condition_behind_another_decides_when_that_one_ends_the_run(dec
     async with WebhookHttpClient(api_key="k") as client:
         svc = ActionsService(client)
         found = (await svc.list(TOKEN)).data.get("ignored_conditions", {})
-        listing.mock(return_value=httpx.Response(200, json={"data": [{**first, "queue": True}, *saved[1:]]}))
+        listing.mock(return_value=httpx.Response(200, json={"data": [{**action, "queue": True} for action in saved]}))
         queued = (await svc.list(TOKEN)).data["ignored_conditions"]
     assert list(found) == ([] if decides == "continue" else [GATED])
-    assert GATE in queued  # never tried live, so it is not called safe
+    assert list(queued) == [GATED]  # with all three queued it was never tried live, so it is not called safe
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(("first_does", "named"), [("noop", [GATE, GATED]), ("stop", [GATE]), ("continue", [GATED])])
+async def test_three_conditions_in_a_row(first_does: str, named: list[str]) -> None:
+    """Not tried live, but it follows from two in a row. Behind a `stop` the second never runs, so the third always decides."""
+    row = {"input": "a", "operator": "eq", "value": "b"}
+    chain = [
+        _action(FIRST_GATE, 0, "conditions", parameters=_rows(row, action=first_does)),
+        _action(OTHER_GATE, 1, "conditions", parameters=_rows(row), condition=FIRST_GATE),
+        _action(GATE, 2, "conditions", parameters=_rows(row), condition=OTHER_GATE),
+        _action(GATED, 3, condition=GATE),
+    ]
+    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": chain}))
+    async with WebhookHttpClient(api_key="k") as client:
+        assert list((await ActionsService(client).list(TOKEN)).data["ignored_conditions"]) == named
 
 
 @pytest.mark.asyncio
@@ -931,24 +957,33 @@ async def test_a_type_that_webhook_site_does_not_know_gets_the_similar_names() -
     recording = Path(__file__).parent / "recordings" / "action_types_live.json"
     unknown = next(e for e in json.loads(recording.read_text(encoding="utf-8"))["exchanges"] if e["type"] == "http_request")
     route = respx.post(f"{BASE}/test-action").mock(return_value=httpx.Response(unknown["status"], json=unknown["body"]))
-    # What it answered live to a log without text.
-    missing = respx.post(f"{BASE}/actions").mock(
-        return_value=httpx.Response(422, json={"success": False, "error": {"message": "Missing parameter: text", "id": ""}})
-    )
+    missing = respx.post(f"{BASE}/actions")
+    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [_action(GATED, 1)]}))
+    changed = respx.put(f"{BASE}/actions/{GATED}")
     async with WebhookHttpClient(api_key="k") as client:
         svc = ActionsService(client)
-        with pytest.raises(WebhookApiError, match=r"Invalid action type\)\. The reference has no .* 'http_request'\. Did you mean: http") as refused:
-            await svc.test(TOKEN, type="http_request", parameters={})
-        with pytest.raises(WebhookApiError, match=r"Missing parameter: text\)$"):
-            await svc.create(TOKEN, type="log", parameters={})
-    assert route.called and missing.called and refused.value.status_code == 422
+        for answers, call in (
+            (route, lambda type: svc.test(TOKEN, type=type, parameters={})),
+            (missing, lambda type: svc.create(TOKEN, type=type, parameters={})),
+            (changed, lambda type: svc.update(TOKEN, GATED, type=type)),
+        ):
+            answers.mock(return_value=httpx.Response(unknown["status"], json=unknown["body"]))
+            with pytest.raises(WebhookApiError, match=r"Invalid action type\)\. The reference has no .* 'http_request'\. Did you mean: http") as refused:
+                await call("http_request")
+            assert refused.value.status_code == 422
+            # The type is right then: "Did you mean: google_sheets_add_row" would lead to an action that writes.
+            for answer, end in (({"success": False, "error": {"message": "Missing parameter: range", "id": ""}}, r"Missing parameter: range\)$"),
+                                ({"order": ["The order field is required."]}, r"The order field is required\.\)$")):
+                answers.mock(return_value=httpx.Response(422, json=answer))
+                with pytest.raises(WebhookApiError, match=end):
+                    await call("google_sheets_find_row")
 
 
 @pytest.mark.asyncio
 @respx.mock
 async def test_an_update_says_when_a_saved_parameter_is_the_problem() -> None:
     saved = _action(GATED, 1, "http", parameters={"url": "https://example.com/", "headers": {"X-A": "1"}})
-    respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [saved]}))
+    listed = respx.get(f"{BASE}/actions").mock(return_value=httpx.Response(200, json={"data": [saved]}))
     updated = respx.put(f"{BASE}/actions/{GATED}").mock(return_value=httpx.Response(201, json=saved))
     async with WebhookHttpClient(api_key="k") as client:
         svc = ActionsService(client)
@@ -957,6 +992,19 @@ async def test_an_update_says_when_a_saved_parameter_is_the_problem() -> None:
         with pytest.raises(ValidationError, match="needs headers as text") as given:
             await svc.update(TOKEN, GATED, parameters={"headers": ["X-A: 1"]})
         assert "saved before" not in str(given.value) and not updated.called
+        row = {"input": "a", "operator": "eq", "value": "b"}
+        for type, before, new, blames, null_works in (
+            ("set_variable", {"name": "v", "mode": "date", "date": {"format": "unix"}}, {"date": {"format": "Y-m-d"}}, False, None),
+            ("set_variable", {"name": "v", "mode": "random_number", "random_number": {"from": 1, "to": 9}}, {"random_number": {"from": 5}}, False, None),
+            ("set_variable", {"name": "v", "mode": "random_number", "random_number": {"from": 1, "to": 9}}, {"random_number": None}, False, None),
+            ("conditions", {"conditions": [row], "mode": "any", "action": "noop"}, {"action": "stop"}, True, False),  # null: 422 "Missing parameter: mode"
+            ("conditions", {"conditions": [{**row, "operator": "regex"}], "mode": "all", "action": "noop"}, {"action": "stop"}, True, False),
+        ):
+            listed.mock(return_value=httpx.Response(200, json={"data": [_action(GATED, 1, type, parameters=before)]}))
+            with pytest.raises(ValidationError) as reason:
+                await svc.update(TOKEN, GATED, parameters=new)
+            assert ("saved before" in str(reason.value)) is blames and ("or null" in str(reason.value)) is bool(null_works), str(reason.value)
+        listed.mock(return_value=httpx.Response(200, json={"data": [saved]}))
         await svc.update(TOKEN, GATED, parameters={"url": "https://example.com/new", "headers": None})
     assert json.loads(updated.calls[0].request.content)["parameters"] == {"url": "https://example.com/new"}
 
