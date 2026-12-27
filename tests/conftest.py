@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+import functools
 import os
+import ssl
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _certificates_loaded_once() -> Iterator[None]:
+    """Load the certificates once per run: every httpx client loads them again, which takes up to 0.7 s on Windows.
+
+    Remembered per argument, so a test that sets SSL_CERT_FILE still gets its own list.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ssl, "create_default_context", functools.cache(ssl.create_default_context))
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -13,6 +13,8 @@ pytest -m "not live and not live_auth"
 
 Unit tests plus the **replay tests**: `tests/test_replay_recordings.py` feeds the recorded HTTP exchanges from a real run through the current code and expects the same requests to be sent and the same tool results to come out. A mismatch means a regression or a platform change, never a guess. After a deliberate change to a request, record again. Nothing here reaches webhook.site: respx answers for it, and `tests/conftest.py` fails a test that would open a socket to it.
 
+The suite takes about a minute. `tests/conftest.py` loads the trusted certificates once for the whole run; when every httpx client loaded them itself, it took 5 to 27 minutes on Windows.
+
 `tests/test_docs_current.py` fails when `docs/TOOLS.md` or the README tool tables are stale (`python scripts/gen_tool_docs.py` regenerates both) or when the badge count is wrong.
 
 ## 2. Live tool check (needs an API key)
